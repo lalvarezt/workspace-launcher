@@ -277,6 +277,24 @@ func TestTmuxDeleteSubmission(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(trash, "alpha")); err != nil {
 		t.Fatalf("deleted workspace is not recoverable: %v", err)
 	}
+	for _, name := range []string{"bravo", "charlie"} {
+		picker.openActionMenu(t)
+		picker.key(t, "M-d")
+		picker.waitFor(t, "delete confirmation for "+name, func(screen string) bool {
+			return strings.Contains(screen, "Delete "+filepath.Join(picker.root, name)+"?")
+		})
+		picker.key(t, "C-y")
+		picker.waitFor(t, name+" removed from browse results", func(screen string) bool {
+			return browseVisible(screen) && strings.Contains(screen, "Deleted workspace") && !strings.Contains(screen, name)
+		})
+		if _, err := os.Stat(filepath.Join(trash, name)); err != nil {
+			t.Fatalf("%s is not recoverable: %v", name, err)
+		}
+	}
+	entries, err := os.ReadDir(picker.root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("root after deleting all workspaces: %d entries, %v", len(entries), err)
+	}
 }
 
 func (p *tmuxPicker) openActionMenu(t *testing.T) {
