@@ -457,6 +457,10 @@ func buildActionScript(state pickerState) string {
 request() {
   write_file "$1" "$request_file"
 }
+submit_action() {
+  write_file busy "$mode_file"
+  request "submit:$mode"
+}
 `)
 
 	fmt.Fprintf(&b, "footer_action=%s\n", shellSingleQuote(modalFooterAction))
@@ -540,7 +544,7 @@ request() {
 	b.WriteString("  submit)\n")
 	b.WriteString("    case \"$mode\" in\n")
 	for _, mode := range []string{actionModeRename, actionModeMove} {
-		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; request submit; printf '%%s' ignore ;;\n", mode)
+		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%%s' ignore ;;\n", mode)
 	}
 	b.WriteString("      menu) leave_action ;;")
 	b.WriteByte('\n')
@@ -550,11 +554,11 @@ request() {
 	b.WriteByte('\n')
 
 	b.WriteString("  confirm)\n")
-	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then request submit; fi\n")
+	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then submit_action; fi\n")
 	b.WriteString("    printf '%s' ignore\n    ;;")
 	b.WriteByte('\n')
 	b.WriteString("  cancel)\n")
-	b.WriteString("    if [ \"$mode\" != " + shellSingleQuote(actionModeBrowse) + " ]; then leave_action; else printf '%s' ignore; fi\n    ;;")
+	b.WriteString("    case \"$mode\" in menu|rename|move|delete) leave_action ;; *) printf '%s' ignore ;; esac\n    ;;")
 	b.WriteByte('\n')
 
 	b.WriteString("  enter)\n")
@@ -564,7 +568,7 @@ request() {
 	b.WriteString("      menu) printf '%s' ignore ;;")
 	b.WriteByte('\n')
 	for _, mode := range []string{actionModeRename, actionModeMove} {
-		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; request submit; printf '%%s' ignore ;;\n", mode)
+		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%%s' ignore ;;\n", mode)
 	}
 	b.WriteString("      *) printf '%s' ignore ;;")
 	b.WriteByte('\n')

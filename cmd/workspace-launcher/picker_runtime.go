@@ -500,6 +500,19 @@ func (r *pickerRuntime) writeActionFooter(footer string) error {
 
 func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
 	mode := r.syncActionMode()
+	if submittedMode, submitted := strings.CutPrefix(request, "submit:"); submitted {
+		if mode != actionModeBusy {
+			return
+		}
+		switch submittedMode {
+		case actionModeRename, actionModeMove, actionModeDelete:
+			mode = submittedMode
+			r.actionMode = mode
+			request = "submit"
+		default:
+			return
+		}
+	}
 	if mode == actionModeMenu || mode == actionModeRename || mode == actionModeMove || mode == actionModeDelete {
 		// UI transitions can replace one another between polls. The files hold
 		// the locked selection even when the runtime never observed menu entry.

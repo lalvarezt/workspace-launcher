@@ -211,6 +211,12 @@ func TestTmuxRenameSubmission(t *testing.T) {
 		return strings.Contains(screen, "Rename: alpha")
 	})
 	picker.key(t, "C-u")
+	picker.literal(t, "bravo")
+	picker.key(t, "Enter")
+	picker.waitFor(t, "existing destination error with editable rename input", func(screen string) bool {
+		return hasAll(screen, "already exists", "Rename: bravo")
+	})
+	picker.key(t, "C-u")
 	picker.literal(t, "renamed workspace")
 	picker.key(t, "Enter")
 	picker.waitFor(t, "renamed workspace in browse results", func(screen string) bool {

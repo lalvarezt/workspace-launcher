@@ -418,3 +418,45 @@ func TestReloadAndFooterRespectActionMode(t *testing.T) {
 		})
 	}
 }
+
+func TestSubmittedActionLocksSelectionUntilProcessed(t *testing.T) {
+	for _, mode := range []string{actionModeRename, actionModeMove, actionModeDelete} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			state := pickerState{dir: dir, footerFile: filepath.Join(dir, "footer")}
+			script := filepath.Join(dir, "actions.sh")
+			if err := os.WriteFile(script, []byte(buildActionScript(state)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run := func(op, target string) {
+				t.Helper()
+				cmd := exec.Command(script, op, target)
+				cmd.Env = append(os.Environ(), "FZF_QUERY=new value")
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v\n%s", op, err, output)
+				}
+			}
+			run("menu", "/selected/workspace")
+			run("begin-"+mode, "/selected/workspace")
+			op := "enter"
+			if mode == actionModeDelete {
+				op = "confirm"
+			}
+			run(op, "/selected/workspace")
+			// These keys arrive before the runtime's next poll.
+			for _, op := range []string{"escape", "cancel", "menu", "begin-delete", "confirm", "enter"} {
+				run(op, "/different/workspace")
+			}
+			runtime := &pickerRuntime{state: state}
+			if got := runtime.consumeActionRequest(); got != "submit:"+mode {
+				t.Fatalf("pending submission = %q, want submit:%s", got, mode)
+			}
+			if got, _ := runtime.actionValue("action-target"); got != "/selected/workspace" {
+				t.Fatalf("submitted selection changed to %q", got)
+			}
+			if got, _ := runtime.readActionMode(); got != actionModeBusy {
+				t.Fatalf("submitted mode = %q, want busy", got)
+			}
+		})
+	}
+}
