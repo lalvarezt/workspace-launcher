@@ -80,6 +80,7 @@ func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 	dataHome := t.TempDir()
 	command := strings.Join([]string{
 		"env",
+		"PATH=" + shellQuote(os.Getenv("PATH")),
 		"FZF_BIN=" + shellQuote(fzfPath),
 		"FZF_DEFAULT_OPTS_FILE=" + shellQuote("/dev/null"),
 		"FZF_DEFAULT_OPTS=''",
@@ -249,6 +250,32 @@ func TestTmuxMoveSubmission(t *testing.T) {
 	}
 	if _, err := os.Lstat(picker.alpha); !os.IsNotExist(err) {
 		t.Fatalf("move retained source directory: %v", err)
+	}
+}
+
+func TestTmuxDeleteSubmission(t *testing.T) {
+	bin, trash := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = trash ] || exit 2\n/bin/mv -- \"$2\" " + shellQuote(trash) + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "gio"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	picker := newTmuxPicker(t)
+	picker.openActionMenu(t)
+	picker.key(t, "M-d")
+	picker.waitFor(t, "delete confirmation", func(screen string) bool {
+		return strings.Contains(screen, "Delete "+picker.alpha+"?")
+	})
+	picker.key(t, "Enter")
+	if _, err := os.Stat(picker.alpha); err != nil {
+		t.Fatalf("Enter deleted workspace without confirmation: %v", err)
+	}
+	picker.key(t, "C-y")
+	picker.waitFor(t, "deleted workspace removed from browse results", func(screen string) bool {
+		return browseVisible(screen) && hasAll(screen, "Deleted workspace", "bravo", "charlie") && !strings.Contains(screen, "alpha")
+	})
+	if _, err := os.Stat(filepath.Join(trash, "alpha")); err != nil {
+		t.Fatalf("deleted workspace is not recoverable: %v", err)
 	}
 }
 
