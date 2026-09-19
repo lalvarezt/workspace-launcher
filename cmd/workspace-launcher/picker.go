@@ -87,6 +87,15 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 	if err != nil {
 		return pickerState{}, err
 	}
+	// Unix socket addresses have a fixed byte limit, even when TMPDIR accepts
+	// much longer paths. Keep all picker files together in a private directory.
+	if len(filepath.Join(dir, "fzf.sock")) >= len(syscall.RawSockaddrUnix{}.Path) {
+		_ = os.RemoveAll(dir)
+		dir, err = os.MkdirTemp("/tmp", "workspace-launcher-fzf-*")
+		if err != nil {
+			return pickerState{}, fmt.Errorf("create short picker socket directory: %w", err)
+		}
+	}
 
 	state := pickerState{
 		dir:            dir,
