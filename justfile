@@ -8,6 +8,9 @@ help:
 test:
     go test ./...
 
+test-tmux:
+    go test ./cmd/workspace-launcher -run '^TestTmux' -count=1 -v
+
 lint:
     #!/usr/bin/env bash
     set -euo pipefail

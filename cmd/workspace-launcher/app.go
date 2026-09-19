@@ -40,6 +40,14 @@ func run() error {
 		_, err = io.WriteString(os.Stdout, script)
 		return err
 	}
+	if cfg.completionShell != "" {
+		script, err := renderCompletions(cfg.completionShell)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(os.Stdout, script)
+		return err
+	}
 
 	if cfg.stateAction != "" {
 		return manageWorkspaceState(cfg)

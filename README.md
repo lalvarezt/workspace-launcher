@@ -210,7 +210,12 @@ Usage: workspace-launcher [--bash|--zsh|--fish] [--bindings] [--query TEXT] [--f
 - `--zsh`: print zsh shell integration; load with `source <(workspace-launcher --zsh)`
 - `--fish`: print fish shell integration; load with `workspace-launcher --fish | source`
 - `--bindings`: add the default `Ctrl-G` bindings; only valid with `--bash`, `--zsh`, or `--fish`
+- `--completion SHELL`: print completions for `bash`, `zsh`, or `fish`
 - `--query TEXT`: start with an initial query
+- `--recency MODE`: sort by `mtime`, `git`, or `opened`
+- `--jobs N`: use a positive number of metadata workers, clamped to the CPU count
+- `--pin PATH` / `--unpin PATH`: add or remove a workspace pin
+- `--clear-history`: clear visit history, keeping pins
 - `--fzf-style STYLE`: picker style: `full` (default), `minimal`, or `plain`
 - `--language` / `--no-language`: show or hide the language column
 - `--git` / `--no-git`: show or hide the git metadata column
@@ -223,17 +228,84 @@ Usage: workspace-launcher [--bash|--zsh|--fish] [--bindings] [--query TEXT] [--f
 
 ## Configuration
 
-Configuration is done with environment variables:
+The launcher reads `$XDG_CONFIG_HOME/workspace-launcher/config.json`. If
+`XDG_CONFIG_HOME` is unset, empty, or relative, it uses
+`~/.config/workspace-launcher/config.json`. A missing file uses the defaults.
+
+Settings take precedence in this order: command-line options, environment
+variables, config file, then built-in defaults. Positional roots replace the
+configured root list.
+
+Example config file:
+
+```json
+{
+	"roots": ["~/git-repos", "~/.t3/worktrees/*"],
+	"recency": "opened",
+	"fzf_style": "minimal",
+	"show_language": true,
+	"show_git": true,
+	"git_dirty": false,
+	"jobs": 4
+}
+```
+
+All fields are optional. `roots` is an array of directory paths or glob patterns.
+Home expansion and glob matching follow the same rules as positional roots.
+Relative roots are relative to the launcher's working directory.
+
+`recency` accepts `mtime`, `git`, or `opened`. `fzf_style` accepts `full`,
+`minimal`, or `plain`. The three display and dirty-status fields are JSON
+booleans. `jobs` is a positive integer, clamped to the CPU count. The built-in
+defaults are `~/git-repos`, `mtime`, `full`, visible language and git columns,
+disabled dirty checks, and at most eight workers.
+
+Malformed JSON, unknown fields, and invalid setting values produce an error.
+Help, version, shell integration, completions, and history commands do not read
+the config file or require valid scan roots. Editor selection uses `VISUAL`,
+then `EDITOR`, as before. There is no config-file editor setting.
+
+Environment overrides:
 
 | Variable                             | Description                                                                |
 |--------------------------------------|----------------------------------------------------------------------------|
 | `WORKSPACE_LAUNCHER_ROOT`            | Default root directories or filepath glob patterns. Use the OS path list separator (`:` on Unix, `;` on Windows). Defaults to `~/git-repos`. |
-| `WORKSPACE_LAUNCHER_RECENCY`         | Recency mode: `mtime` (default) or `git`.                                  |
+| `WORKSPACE_LAUNCHER_RECENCY`         | Recency mode: `mtime` (default), `git`, or `opened`.                                  |
+| `WORKSPACE_LAUNCHER_FZF_STYLE`       | Picker style: `full`, `minimal`, or `plain`. |
 | `WORKSPACE_LAUNCHER_SHOW_LANGUAGE=0` | Hides the language column by default.                                      |
 | `WORKSPACE_LAUNCHER_SHOW_GIT=0`      | Hides the git metadata column by default.                                  |
 | `WORKSPACE_LAUNCHER_JOBS`            | Parallel metadata workers. Defaults to at most `8`; explicit values are clamped between `1` and the detected CPU count. |
 | `WORKSPACE_LAUNCHER_GIT_DIRTY=1`     | Enables deferred dirty-worktree checks and highlights dirty git entries.   |
 | `FZF_BIN`                            | Overrides the `fzf` binary path.                                           |
+
+The existing environment switches retain their behavior: only `0` hides a
+column, and only `1` enables dirty checks. Invalid job counts fall back to the
+built-in worker default. Unrecognized recency values select `mtime`.
+
+### Shell completions
+
+Load completions for the current shell:
+
+```bash
+source <(workspace-launcher --completion bash)
+```
+
+```zsh
+autoload -Uz compinit
+compinit
+source <(workspace-launcher --completion zsh)
+```
+
+```fish
+workspace-launcher --completion fish | source
+```
+
+Add the corresponding command to your shell's startup file to load completions
+in new sessions. Completions cover `workspace-launcher`, `wl`, and
+`workspace-launcher-cd`, including options, recency and style values, shell
+names, and directory paths. Generating or using completions does not launch the
+picker or scan workspace roots. Shell integration and completions load
+separately.
 
 ### Dynamic roots
 

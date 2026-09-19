@@ -589,14 +589,11 @@ func TestPickRepoPassesHistoryScheme(t *testing.T) {
 	if !strings.Contains(string(args), "--nth=1,2,3\n") {
 		t.Fatalf("expected --nth=1,2,3 in fzf args, got %q", string(args))
 	}
-	if !strings.Contains(string(args), "--bind=ctrl-r:execute-silent(") {
-		t.Fatalf("expected ctrl-r root switch binding in fzf args, got %q", string(args))
+	if !strings.Contains(string(args), "--bind=ctrl-r:transform(") {
+		t.Fatalf("expected ctrl-r root switch action binding in fzf args, got %q", string(args))
 	}
 	if !strings.Contains(string(args), "Ctrl-R switch root") {
 		t.Fatalf("expected multi-root footer in fzf args, got %q", string(args))
-	}
-	if !strings.Contains(string(args), ")+reload(") {
-		t.Fatalf("expected ctrl-r to reload filtered candidates, got %q", string(args))
 	}
 }
 

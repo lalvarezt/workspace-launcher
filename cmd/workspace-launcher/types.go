@@ -78,6 +78,7 @@ type config struct {
 	stateAction     string
 	stateTarget     string
 	mode            string
+	completionShell string
 	shellBindings   bool
 	initialQuery    string
 	fzfStyle        string

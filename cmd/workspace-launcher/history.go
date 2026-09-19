@@ -138,6 +138,32 @@ func recordWorkspaceVisit(path string, opened int64) {
 	}
 }
 
+func updateWorkspaceIdentity(from, to string) error {
+	from = canonicalWorkspacePath(from)
+	to = canonicalWorkspacePath(to)
+	return updateWorkspaceState(func(state workspaceState) {
+		fromEntry, found := state[from]
+		toEntry := state[to]
+		if found {
+			toEntry.Pinned = toEntry.Pinned || fromEntry.Pinned
+			toEntry.LastOpened = max(toEntry.LastOpened, fromEntry.LastOpened)
+		}
+		if from != to {
+			delete(state, from)
+		}
+		if found || toEntry.Pinned || toEntry.LastOpened != 0 {
+			state[to] = toEntry
+		}
+	})
+}
+
+func removeWorkspaceIdentity(path string) error {
+	path = canonicalWorkspacePath(path)
+	return updateWorkspaceState(func(state workspaceState) {
+		delete(state, path)
+	})
+}
+
 func manageWorkspaceState(cfg config) error {
 	target := canonicalWorkspacePath(cfg.stateTarget)
 	if cfg.stateAction == "--pin" {

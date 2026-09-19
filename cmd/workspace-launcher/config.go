@@ -19,24 +19,31 @@ func parseConfig(args []string) (config, error) {
 	maxJobs := max(runtime.NumCPU(), 1)
 	defaultJobs := min(maxJobs, defaultScanJobs)
 
-	roots := parseRootList(getenvDefault("WORKSPACE_LAUNCHER_ROOT", "~/git-repos"))
-	jobs := clampJobs(parsePositiveEnvInt("WORKSPACE_LAUNCHER_JOBS", defaultJobs), maxJobs)
 	cfg := config{
 		mode:           modePath,
 		fzfStyle:       fzfStyleFull,
-		roots:          roots,
-		jobs:           jobs,
-		gitDirty:       os.Getenv("WORKSPACE_LAUNCHER_GIT_DIRTY") == "1",
+		roots:          parseRootList("~/git-repos"),
+		jobs:           defaultJobs,
 		deferGitDirty:  true,
 		refreshEnabled: true,
 		recency:        recencyMtime,
-		showLanguage:   os.Getenv("WORKSPACE_LAUNCHER_SHOW_LANGUAGE") != "0",
-		showGit:        os.Getenv("WORKSPACE_LAUNCHER_SHOW_GIT") != "0",
+		showLanguage:   true,
+		showGit:        true,
 		headlessBench:  os.Getenv("WORKSPACE_LAUNCHER_BENCH_MODE") == "headless",
 		now:            time.Now().Unix(),
 	}
-	if value := os.Getenv("WORKSPACE_LAUNCHER_RECENCY"); value == recencyGit || value == recencyOpened {
-		cfg.recency = value
+
+	if !argsSkipConfigFile(args) {
+		fileCfg, err := loadConfigFile()
+		if err != nil {
+			return config{}, err
+		}
+		if err := applyFileConfig(&cfg, fileCfg, maxJobs); err != nil {
+			return config{}, err
+		}
+		if err := applyEnvironmentConfig(&cfg, maxJobs, defaultJobs); err != nil {
+			return config{}, err
+		}
 	}
 	rootSet := false
 
@@ -74,6 +81,21 @@ func parseConfig(args []string) (config, error) {
 			cfg.mode = modeZsh
 		case arg == "--fish":
 			cfg.mode = modeFish
+		case arg == "--completion":
+			i++
+			if i >= len(args) || args[i] == "" {
+				return config{}, errors.New("missing value for --completion")
+			}
+			if !validCompletionShell(args[i]) {
+				return config{}, fmt.Errorf("invalid completion shell: %s", args[i])
+			}
+			cfg.completionShell = args[i]
+		case strings.HasPrefix(arg, "--completion="):
+			shell := strings.TrimPrefix(arg, "--completion=")
+			if !validCompletionShell(shell) {
+				return config{}, fmt.Errorf("invalid completion shell: %s", shell)
+			}
+			cfg.completionShell = shell
 		case arg == "--bindings":
 			cfg.shellBindings = true
 		case arg == "--query":
@@ -100,6 +122,22 @@ func parseConfig(args []string) (config, error) {
 				return config{}, err
 			}
 			cfg.fzfStyle = style
+		case arg == "--jobs":
+			i++
+			if i >= len(args) || args[i] == "" {
+				return config{}, errors.New("missing value for --jobs")
+			}
+			jobs, err := parseJobsArg(args[i])
+			if err != nil {
+				return config{}, err
+			}
+			cfg.jobs = clampJobs(jobs, maxJobs)
+		case strings.HasPrefix(arg, "--jobs="):
+			jobs, err := parseJobsArg(strings.TrimPrefix(arg, "--jobs="))
+			if err != nil {
+				return config{}, err
+			}
+			cfg.jobs = clampJobs(jobs, maxJobs)
 		case arg == "--language":
 			cfg.showLanguage = true
 		case arg == "--no-language":
@@ -140,6 +178,10 @@ func parseConfig(args []string) (config, error) {
 			}
 			cfg.roots = append(cfg.roots, arg)
 		}
+	}
+
+	if cfg.completionShell != "" {
+		return cfg, nil
 	}
 
 	if cfg.stateAction != "" {
@@ -196,6 +238,9 @@ Options:
   --zsh            Print zsh shell integration
   --fish           Print fish shell integration
   --bindings       Include default Ctrl-G shell bindings with shell integration
+  --completion SHELL
+                   Print completions for bash, zsh, or fish
+  --jobs N         Parallel jobs, clamped to the CPU count
   --query TEXT     Start with an initial query
   --recency MODE   Sort by mtime (default), git, or opened
   --pin PATH       Pin a workspace above unpinned entries
@@ -217,15 +262,81 @@ Shell integration:
   bash/zsh         source <(workspace-launcher --bash|--zsh [--bindings])
   fish             workspace-launcher --fish [--bindings] | source
 
+Configuration:
+  $XDG_CONFIG_HOME/workspace-launcher/config.json (absolute XDG_CONFIG_HOME)
+  Otherwise ~/.config/workspace-launcher/config.json
+  Precedence: CLI options > environment > config file > defaults
+
 Environment:
   WORKSPACE_LAUNCHER_ROOT           Default root directories or glob patterns, split with the OS path list separator (default: ~/git-repos)
   WORKSPACE_LAUNCHER_JOBS           Parallel jobs (default: up to 8), clamped to 1..CPU count
   WORKSPACE_LAUNCHER_GIT_DIRTY      Highlight dirty git entries when set to 1 (default: 0)
   WORKSPACE_LAUNCHER_RECENCY        Sort recency by mtime, git, or opened
+  WORKSPACE_LAUNCHER_FZF_STYLE      Picker style: full, minimal, or plain
   WORKSPACE_LAUNCHER_SHOW_LANGUAGE  Show the language column when set to 1 (default: 1)
   WORKSPACE_LAUNCHER_SHOW_GIT       Show the git metadata column when set to 1 (default: 1)
 `, filepath.Base(os.Args[0]))
 	return err
+}
+
+// Inspect options without treating their values or roots after -- as options.
+func argsSkipConfigFile(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--":
+			return false
+		case "--help", "-h", "--version", "-v", "--bash", "--zsh", "--fish", "--completion", "--pin", "--unpin", "--clear-history":
+			return true
+		case "--query", "--recency", "--fzf-style", "--jobs":
+			i++
+		default:
+			if strings.HasPrefix(arg, "--completion=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func applyEnvironmentConfig(cfg *config, maxJobs, defaultJobs int) error {
+	if value := os.Getenv("WORKSPACE_LAUNCHER_ROOT"); value != "" {
+		cfg.roots = parseRootList(value)
+	}
+	if value := os.Getenv("WORKSPACE_LAUNCHER_JOBS"); value != "" {
+		cfg.jobs = clampJobs(parsePositiveEnvInt("WORKSPACE_LAUNCHER_JOBS", defaultJobs), maxJobs)
+	}
+	if value := os.Getenv("WORKSPACE_LAUNCHER_RECENCY"); value != "" {
+		cfg.recency = recencyMtime
+		if value == recencyGit || value == recencyOpened {
+			cfg.recency = value
+		}
+	}
+	if value, ok := os.LookupEnv("WORKSPACE_LAUNCHER_SHOW_LANGUAGE"); ok {
+		cfg.showLanguage = value != "0"
+	}
+	if value, ok := os.LookupEnv("WORKSPACE_LAUNCHER_SHOW_GIT"); ok {
+		cfg.showGit = value != "0"
+	}
+	if value, ok := os.LookupEnv("WORKSPACE_LAUNCHER_GIT_DIRTY"); ok {
+		cfg.gitDirty = value == "1"
+	}
+	if value := os.Getenv("WORKSPACE_LAUNCHER_FZF_STYLE"); value != "" {
+		style, err := parseFzfStyle(value)
+		if err != nil {
+			return err
+		}
+		cfg.fzfStyle = style
+	}
+	return nil
+}
+
+func parseJobsArg(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("invalid value for --jobs: %s (expected a positive integer)", value)
+	}
+	return n, nil
 }
 
 func parseFzfStyle(style string) (string, error) {

@@ -50,8 +50,11 @@ type pickerRuntime struct {
 	statusCancel context.CancelFunc
 	statusWG     sync.WaitGroup
 
-	activeRoot string
-	generation uint64
+	activeRoot   string
+	generation   uint64
+	actionMode   string
+	actionTarget string
+	actionQuery  string
 }
 
 func newPickerRuntime(cfg config, state pickerState, candidates []candidate) *pickerRuntime {
@@ -66,6 +69,7 @@ func newPickerRuntime(cfg config, state pickerState, candidates []candidate) *pi
 		state:      state,
 		candidates: initial,
 		activeRoot: readActivePickerRoot(state.rootFile, cfg),
+		actionMode: actionModeBrowse,
 	}
 }
 
@@ -124,15 +128,22 @@ func (r *pickerRuntime) loop() {
 				pendingFlush = false
 			}
 		case <-pollTicker.C:
-			root := readActivePickerRoot(r.state.rootFile, r.cfg)
-			if root != "" && root != r.activeRoot {
-				r.activeRoot = root
-				r.startDirtyStatus(updates, done, true)
+			if request := r.consumeActionRequest(); request != "" {
+				r.handleActionRequest(request, updates, done)
+				r.clearActionRequest(request)
 				pendingFlush = false
 			}
-			if r.consumeRefreshRequest() {
-				r.refreshActiveRoot(updates, done)
-				pendingFlush = false
+			if !r.modalActive() {
+				root := readActivePickerRoot(r.state.rootFile, r.cfg)
+				if root != "" && root != r.activeRoot {
+					r.activeRoot = root
+					r.startDirtyStatus(updates, done, true)
+					pendingFlush = false
+				}
+				if r.consumeRefreshRequest() {
+					r.refreshActiveRoot(updates, done)
+					pendingFlush = false
+				}
 			}
 		}
 	}
@@ -320,8 +331,11 @@ func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 	if err := writeCandidateFileAtomic(r.state.candidatesFile, snapshot); err != nil {
 		return err
 	}
+	if r.modalActive() {
+		return nil
+	}
 	action := r.reloadAction()
-	if len(footerStatus) > 0 && footerStatus[0] != "" {
+	if len(footerStatus) > 0 && footerStatus[0] != "" && !r.modalActive() {
 		if err := r.writeFooter(footerStatus[0]); err != nil {
 			return err
 		}
@@ -342,29 +356,37 @@ func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 }
 
 func (r *pickerRuntime) refreshActiveRoot(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
+	_ = r.refreshActiveRootWithResult(updates, done)
+}
+
+func (r *pickerRuntime) refreshActiveRootWithResult(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
+	return r.refreshRoot(r.activeRoot, updates, done)
+}
+
+func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
 	_ = r.setFooter("Refreshing workspaces")
 	r.stopDirtyStatus()
 	r.generation++
 
 	scanCfg := r.cfg
-	if r.activeRoot != activeRootAll {
-		scanCfg.roots = []string{r.activeRoot}
+	if root != activeRootAll {
+		scanCfg.roots = []string{root}
 	}
 	fresh, err := buildCandidates(scanCfg)
 	if err != nil {
 		_ = r.setFooter("Refresh failed")
-		return
+		return err
 	}
 	sortCandidates(fresh)
 
 	r.mu.Lock()
-	if r.activeRoot == activeRootAll {
+	if root == activeRootAll {
 		r.candidates = fresh
 	} else {
 		merged := make([]candidate, 0, len(r.candidates)+len(fresh))
 		for i := range r.candidates {
 			candidate := &r.candidates[i]
-			if !candidateBelongsToRoot(candidate, r.activeRoot) {
+			if !candidateBelongsToRoot(candidate, root) {
 				merged = append(merged, *candidate)
 			}
 		}
@@ -388,11 +410,14 @@ func (r *pickerRuntime) refreshActiveRoot(updates chan<- dirtyUpdate, done chan<
 
 	if err := writeCandidateFileAtomic(r.state.candidatesFile, snapshot); err != nil {
 		_ = r.setFooter("Refresh failed")
-		return
+		return err
 	}
-	_ = r.sendAction(r.reloadAction())
+	if !r.modalActive() {
+		_ = r.sendAction(r.reloadAction())
+	}
 
 	r.startDirtyStatus(updates, done, false)
+	return nil
 }
 
 func (r *pickerRuntime) consumeRefreshRequest() bool {
@@ -407,8 +432,215 @@ func (r *pickerRuntime) consumeRefreshRequest() bool {
 	return true
 }
 
+func (r *pickerRuntime) modalActive() bool {
+	if mode, err := r.readActionMode(); err == nil {
+		return mode != "" && mode != actionModeBrowse
+	}
+	return r.actionMode != "" && r.actionMode != actionModeBrowse
+}
+
+func (r *pickerRuntime) consumeActionRequest() string {
+	path := pickerActionPath(r.state, "action-request")
+	if path == "" {
+		return ""
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || len(content) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(string(content))
+}
+
+func (r *pickerRuntime) clearActionRequest(expected string) {
+	path := pickerActionPath(r.state, "action-request")
+	if path == "" {
+		return
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(content)) != expected {
+		return
+	}
+	_ = os.WriteFile(path, nil, 0o600)
+}
+
+func (r *pickerRuntime) setActionMode(mode string) error {
+	r.actionMode = mode
+	path := pickerActionPath(r.state, "action-mode")
+	if path == "" {
+		return nil
+	}
+	return os.WriteFile(path, []byte(mode), 0o600)
+}
+
+func (r *pickerRuntime) readActionMode() (string, error) {
+	value, err := r.actionValue("action-mode")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(value), nil
+}
+
+func (r *pickerRuntime) syncActionMode() string {
+	if mode, err := r.readActionMode(); err == nil && mode != "" {
+		r.actionMode = mode
+	}
+	return r.actionMode
+}
+
+func (r *pickerRuntime) actionValue(name string) (string, error) {
+	path := pickerActionPath(r.state, name)
+	if path == "" {
+		return "", os.ErrNotExist
+	}
+	content, err := os.ReadFile(path)
+	return string(content), err
+}
+
+func (r *pickerRuntime) writeActionFooter(footer string) error {
+	path := r.state.footerFile
+	if path == "" {
+		return nil
+	}
+	return os.WriteFile(path, []byte(footer), 0o600)
+}
+
+func (r *pickerRuntime) rememberActionTarget(target string) error {
+	if strings.TrimSpace(target) == "" {
+		return errors.New("no workspace selected")
+	}
+	r.actionTarget = target
+	path := pickerActionPath(r.state, "action-target")
+	if path != "" {
+		if err := os.WriteFile(path, []byte(target), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
+	mode := r.syncActionMode()
+	switch request {
+	case "menu":
+		query, _ := r.actionValue("action-query")
+		target, err := r.actionValue("action-target")
+		r.actionQuery = query
+		if err == nil {
+			err = r.rememberActionTarget(target)
+		}
+		if err != nil {
+			r.restoreLifecycleAction("Action failed: " + err.Error())
+			return
+		}
+		r.actionMode = actionModeMenu
+	case "rename":
+		if mode != actionModeRename {
+			return
+		}
+		r.actionMode = actionModeRename
+	case "move":
+		if mode != actionModeMove {
+			return
+		}
+		r.actionMode = actionModeMove
+	case "delete":
+		if mode != actionModeDelete {
+			return
+		}
+		r.actionMode = actionModeDelete
+	case "cancel":
+		if mode != actionModeBrowse {
+			return
+		}
+		r.actionMode = actionModeBrowse
+		r.actionTarget = ""
+		r.actionQuery = ""
+	case "submit":
+		r.submitLifecycleAction(updates, done)
+	}
+}
+
+func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
+	if r.actionMode != actionModeRename && r.actionMode != actionModeMove && r.actionMode != actionModeDelete {
+		return
+	}
+	mode := r.actionMode
+	input, _ := r.actionValue("action-input")
+	_ = r.setActionMode(actionModeBusy)
+
+	var (
+		changed   bool
+		newPath   string
+		mutateErr error
+		message   string
+	)
+	switch mode {
+	case actionModeRename:
+		newPath, mutateErr = lifecycleRename(r.cfg, r.actionTarget, strings.TrimSpace(input))
+		changed = newPath != ""
+		message = "Renamed workspace"
+	case actionModeMove:
+		newPath, mutateErr = lifecycleMove(r.cfg, r.actionTarget, strings.TrimSpace(input))
+		changed = newPath != ""
+		message = "Moved workspace"
+	case actionModeDelete:
+		changed, mutateErr = lifecycleDeleteWithResult(r.cfg, r.actionTarget)
+		message = "Deleted workspace"
+	}
+
+	if !changed && mutateErr != nil {
+		_ = r.setActionMode(mode)
+		guidance := "Enter retry | Esc cancel"
+		if mode == actionModeDelete {
+			guidance = lifecycleDeleteFooter(r.actionTarget)
+		}
+		_ = r.writeActionFooter("Action failed: " + mutateErr.Error() + " | " + guidance)
+		_ = r.sendAction(r.modalFooterAction())
+		return
+	}
+	if newPath != "" {
+		r.actionTarget = newPath
+	}
+	if mutateErr != nil {
+		message += " (warning: " + mutateErr.Error() + ")"
+	}
+	// A move changes two roots, including when the picker currently displays
+	// only the source. Rescan all roots while retaining the active root filter.
+	if err := r.refreshRoot(activeRootAll, updates, done); err != nil {
+		message += " (warning: refresh failed: " + err.Error() + ")"
+	}
+	r.restoreLifecycleAction(message)
+}
+
+func (r *pickerRuntime) restoreLifecycleAction(message string) {
+	_ = r.setActionMode(actionModeBrowse)
+	footer := createFooterText(r.cfg, r.activeRoot)
+	if message != "" {
+		footer += " | " + message
+	}
+	_ = os.WriteFile(pickerActionPath(r.state, "browse-footer"), []byte(footer), 0o600)
+	_ = r.sendAction(r.restoreAction())
+	r.actionTarget = ""
+	r.actionQuery = ""
+}
+
+func (r *pickerRuntime) restoreAction() string {
+	// Query text is data, never fzf action syntax. Restore the saved position in
+	// the frozen result set before enabling search and reloading tracked rows.
+	position, _ := r.actionValue("action-position")
+	n, err := strconv.Atoi(position)
+	if err != nil || n < 1 {
+		n = 1
+	}
+	queryAction := "transform-query(cat " + shellSingleQuote(pickerActionPath(r.state, "action-query")) + ")"
+	return queryAction + fmt.Sprintf("+pos(%d)+enable-search+change-prompt()+", n) + r.reloadAction() + "+" + r.footerAction()
+}
+
 func (r *pickerRuntime) setFooter(status string) error {
 	if r.state.footerFile == "" {
+		return nil
+	}
+	if r.modalActive() {
 		return nil
 	}
 	if err := r.writeFooter(status); err != nil {
@@ -423,20 +655,31 @@ func (r *pickerRuntime) writeFooter(status string) error {
 	if r.cfg.gitDirty && status != "" {
 		footer += " | " + status
 	}
-	return os.WriteFile(r.state.footerFile, []byte(footer), 0o600)
+	return os.WriteFile(pickerActionPath(r.state, "browse-footer"), []byte(footer), 0o600)
 }
 
 func (r *pickerRuntime) footerAction() string {
-	return "transform-footer(cat " + shellSingleQuote(r.state.footerFile) + ")"
+	return pickerFooterAction(r.state)
+}
+
+func (r *pickerRuntime) modalFooterAction() string {
+	return pickerModalFooterAction(r.state)
 }
 
 func (r *pickerRuntime) reloadAction() string {
 	command := shellSingleQuote(r.state.filterFile) + " " + shellSingleQuote(r.state.rootFile) + " " + shellSingleQuote(r.state.candidatesFile)
-	return "reload(" + command + ")"
+	// The mode check runs inside fzf so an already queued reload cannot disturb
+	// an action opened after the runtime's own mode check.
+	action := "reload(" + command + ")"
+	return "transform(if [ \"$(cat " + shellSingleQuote(pickerActionPath(r.state, "action-mode")) + ")\" = browse ]; then printf '%s' " + shellSingleQuote(action) + "; fi)"
 }
 
 func (r *pickerRuntime) sendAction(action string) error {
-	return postFzfAction(r.ctx, r.state.listenSocket, action)
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return postFzfAction(ctx, r.state.listenSocket, action)
 }
 
 func postFzfAction(ctx context.Context, socketPath, action string) error {

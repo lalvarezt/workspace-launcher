@@ -1,0 +1,290 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+var defaultTmuxTestFzf = filepath.Join(os.Getenv("HOME"), ".local", "bin", "fzf")
+
+type tmuxPicker struct {
+	session string
+	target  string
+	root    string
+	alpha   string
+}
+
+func newTmuxPicker(t *testing.T) *tmuxPicker {
+	t.Helper()
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skipf("tmux is unavailable: %v", err)
+	}
+
+	fzfPath := os.Getenv("WORKSPACE_LAUNCHER_TEST_FZF")
+	if fzfPath == "" {
+		fzfPath = defaultTmuxTestFzf
+	}
+	if info, err := os.Stat(fzfPath); err != nil || info.Mode()&0o111 == 0 {
+		if err == nil {
+			err = fmt.Errorf("not executable")
+		}
+		t.Skipf("tmux picker tests need executable fzf at %s: %v", fzfPath, err)
+	}
+
+	root := t.TempDir()
+	for _, name := range []string{"alpha", "bravo", "charlie"} {
+		path := filepath.Join(root, name)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatalf("create picker fixture %s: %v", name, err)
+		}
+		// Equal epochs make the launch order deterministic; sortCandidates then
+		// puts alpha first by path.
+		stamp := time.Unix(1700000000, 0)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatalf("set picker fixture time %s: %v", name, err)
+		}
+	}
+
+	_, sourceFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("locate picker package")
+	}
+	binary := filepath.Join(t.TempDir(), "workspace-launcher")
+	build := exec.Command("go", "build", "-o", binary, ".")
+	build.Dir = filepath.Dir(sourceFile)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build launcher for tmux test: %v\n%s", err, output)
+	}
+
+	session := fmt.Sprintf("workspace-launcher-tmux-%d", time.Now().UnixNano())
+	if _, err := runTmux("new-session", "-d", "-s", session, "-x", "140", "-y", "45"); err != nil {
+		t.Fatalf("create tmux test session: %v", err)
+	}
+	picker := &tmuxPicker{
+		session: session,
+		target:  session,
+		root:    root,
+		alpha:   filepath.Join(root, "alpha"),
+	}
+	t.Cleanup(func() {
+		_, _ = runTmux("kill-session", "-t", picker.session)
+	})
+
+	configHome := t.TempDir()
+	dataHome := t.TempDir()
+	command := strings.Join([]string{
+		"env",
+		"FZF_BIN=" + shellQuote(fzfPath),
+		"FZF_DEFAULT_OPTS_FILE=" + shellQuote("/dev/null"),
+		"FZF_DEFAULT_OPTS=''",
+		"HOME=" + shellQuote(configHome),
+		"XDG_CONFIG_HOME=" + shellQuote(configHome),
+		"XDG_DATA_HOME=" + shellQuote(dataHome),
+		shellQuote(binary),
+		"--fzf-style", "plain",
+		"--no-git", "--no-language", "--no-dirty", "--jobs", "1",
+		shellQuote(root),
+	}, " ")
+	picker.sendLiteral(t, command)
+	picker.key(t, "Enter")
+	picker.waitFor(t, "initial picker", func(screen string) bool {
+		return hasAll(screen, "alpha", "bravo", "charlie")
+	})
+	return picker
+}
+
+func TestTmuxActionMenuToggleAndRename(t *testing.T) {
+	picker := newTmuxPicker(t)
+
+	picker.key(t, "C-x")
+	picker.waitFor(t, "Ctrl-X to leave the browse screen unchanged", func(screen string) bool {
+		return browseVisible(screen)
+	})
+
+	picker.openActionMenu(t)
+	picker.key(t, "Enter")
+	picker.waitFor(t, "Enter to leave the action menu unchanged", actionMenuVisible)
+
+	picker.key(t, "M-r")
+	screen := picker.waitFor(t, "rename mode with the current name", func(screen string) bool {
+		return strings.Contains(screen, "Rename: alpha") && hasAll(screen, "alpha", "bravo", "charlie")
+	})
+	assertContainsAll(t, screen, "rename reference and full result list", "Rename: alpha", "bravo", "charlie")
+
+	picker.key(t, "C-u")
+	picker.literal(t, "renamed")
+	screen = picker.waitFor(t, "rename input to remain editable without filtering", func(screen string) bool {
+		return strings.Contains(screen, "Rename: renamed") && hasAll(screen, "alpha", "bravo", "charlie")
+	})
+	assertContainsAll(t, screen, "unfiltered rename results", "Rename: renamed", "alpha", "bravo", "charlie")
+
+	picker.key(t, "M-r")
+	picker.waitFor(t, "Alt-R to return to the action menu", actionMenuVisible)
+	picker.key(t, "M-r")
+	picker.waitFor(t, "Alt-R to re-enter rename mode", func(screen string) bool {
+		return strings.Contains(screen, "Rename: alpha")
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "Escape from rename to return to the action menu", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "Escape from the action menu to return to browse", browseVisible)
+}
+
+func TestTmuxMoveMode(t *testing.T) {
+	picker := newTmuxPicker(t)
+	picker.openActionMenu(t)
+
+	picker.key(t, "M-m")
+	screen := picker.waitFor(t, "move mode with the current path", func(screen string) bool {
+		return strings.Contains(screen, "Move: "+picker.alpha) && hasAll(screen, "alpha", "bravo", "charlie")
+	})
+	assertContainsAll(t, screen, "move reference and full result list", "Move: "+picker.alpha, "bravo", "charlie")
+
+	picker.key(t, "C-u")
+	picker.literal(t, "/tmp/destination")
+	screen = picker.waitFor(t, "move input to remain editable without filtering", func(screen string) bool {
+		return strings.Contains(screen, "Move: /tmp/destination") && hasAll(screen, "alpha", "bravo", "charlie")
+	})
+	assertContainsAll(t, screen, "unfiltered move results", "Move: /tmp/destination", "alpha", "bravo", "charlie")
+
+	picker.key(t, "M-m")
+	picker.waitFor(t, "Alt-M to return to the action menu", actionMenuVisible)
+	picker.key(t, "M-m")
+	picker.waitFor(t, "Alt-M to re-enter move mode", func(screen string) bool {
+		return strings.Contains(screen, "Move: "+picker.alpha)
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "Escape from move to return to the action menu", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "Escape from the action menu to return to browse", browseVisible)
+}
+
+func TestTmuxDeleteMode(t *testing.T) {
+	picker := newTmuxPicker(t)
+	picker.openActionMenu(t)
+
+	picker.key(t, "M-d")
+	picker.waitFor(t, "delete mode", func(screen string) bool {
+		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Alt-D menu")
+	})
+
+	picker.key(t, "M-d")
+	picker.waitFor(t, "Alt-D to return to the action menu", actionMenuVisible)
+	picker.key(t, "M-d")
+	picker.waitFor(t, "Alt-D to re-enter delete mode", func(screen string) bool {
+		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Alt-D menu")
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "Escape from delete to return to the action menu", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "Escape from the action menu to return to browse", browseVisible)
+}
+
+func TestTmuxAltXRepeatedMenuToggle(t *testing.T) {
+	picker := newTmuxPicker(t)
+
+	picker.key(t, "M-x")
+	picker.waitFor(t, "Alt-X to open the action menu", actionMenuVisible)
+	picker.key(t, "M-x")
+	picker.waitFor(t, "Alt-X to close the action menu", browseVisible)
+	picker.key(t, "M-x")
+	picker.waitFor(t, "Alt-X to re-enter the action menu", actionMenuVisible)
+	picker.key(t, "M-x")
+	picker.waitFor(t, "Alt-X to close the action menu again", browseVisible)
+}
+
+func (p *tmuxPicker) openActionMenu(t *testing.T) {
+	t.Helper()
+	p.key(t, "M-x")
+	p.waitFor(t, "action menu", actionMenuVisible)
+}
+
+func (p *tmuxPicker) key(t *testing.T, key string) {
+	t.Helper()
+	if _, err := runTmux("send-keys", "-t", p.target, key); err != nil {
+		t.Fatalf("send tmux key %s: %v", key, err)
+	}
+}
+
+func (p *tmuxPicker) literal(t *testing.T, value string) {
+	t.Helper()
+	if _, err := runTmux("send-keys", "-t", p.target, "-l", value); err != nil {
+		t.Fatalf("send tmux text %q: %v", value, err)
+	}
+}
+
+func (p *tmuxPicker) sendLiteral(t *testing.T, value string) {
+	t.Helper()
+	if _, err := runTmux("send-keys", "-t", p.target, "-l", value); err != nil {
+		t.Fatalf("send tmux command: %v", err)
+	}
+}
+
+func (p *tmuxPicker) waitFor(t *testing.T, description string, predicate func(string) bool) string {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	screen := ""
+	for time.Now().Before(deadline) {
+		screen = p.capture(t)
+		if predicate(screen) {
+			return screen
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s\n--- tmux screen ---\n%s\n--- end screen ---", description, screen)
+	return screen
+}
+
+func (p *tmuxPicker) capture(t *testing.T) string {
+	t.Helper()
+	output, err := runTmux("capture-pane", "-p", "-J", "-t", p.target)
+	if err != nil {
+		t.Fatalf("capture tmux pane: %v", err)
+	}
+	return output
+}
+
+func browseVisible(screen string) bool {
+	if actionMenuVisible(screen) || strings.Contains(screen, "Rename:") || strings.Contains(screen, "Move:") || strings.Contains(screen, "Delete ") {
+		return false
+	}
+	return strings.Contains(screen, "Alt-X actions") || strings.HasPrefix(screen, "> ") || strings.Contains(screen, "\n> ")
+}
+
+func actionMenuVisible(screen string) bool {
+	return strings.Contains(screen, "Actions: Alt-R rename | Alt-M move | Alt-D delete | Alt-X close")
+}
+
+func hasAll(screen string, values ...string) bool {
+	for _, value := range values {
+		if !strings.Contains(screen, value) {
+			return false
+		}
+	}
+	return true
+}
+
+func assertContainsAll(t *testing.T, screen, description string, values ...string) {
+	t.Helper()
+	for _, value := range values {
+		if !strings.Contains(screen, value) {
+			t.Fatalf("%s missing %q\n--- tmux screen ---\n%s\n--- end screen ---", description, value, screen)
+		}
+	}
+}
+
+func runTmux(args ...string) (string, error) {
+	command := exec.Command("tmux", args...)
+	output, err := command.CombinedOutput()
+	return string(output), err
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}

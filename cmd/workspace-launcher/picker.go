@@ -71,16 +71,18 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (pickerResult,
 	if result == (pickerResult{}) {
 		return pickerResult{}, nil
 	}
+	if result.key == "" {
+		if key, err := os.ReadFile(pickerActionPath(state, "action-key")); err == nil {
+			result.key = strings.TrimSpace(string(key))
+		}
+	}
 	result.createRoot = readPickerCreateRoot(cfg, state)
 	return result, nil
 }
 
 func createPickerState(cfg config, candidates []candidate) (pickerState, error) {
-	needsDynamicState := cfg.refreshEnabled || (cfg.gitDirty && cfg.deferGitDirty)
-	if len(cfg.roots) < 2 && !needsDynamicState {
-		return pickerState{}, nil
-	}
-
+	// Lifecycle actions need a listen socket and a small set of request files even
+	// when refresh and deferred dirty checks are disabled.
 	dir, err := os.MkdirTemp("", "workspace-launcher-fzf-*")
 	if err != nil {
 		return pickerState{}, err
@@ -96,10 +98,8 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 	if len(cfg.roots) >= 2 {
 		state.cycleFile = filepath.Join(dir, "cycle-root.sh")
 	}
-	if needsDynamicState {
-		state.refreshFile = filepath.Join(dir, "refresh-request")
-		state.listenSocket = filepath.Join(dir, "fzf.sock")
-	}
+	state.refreshFile = filepath.Join(dir, "refresh-request")
+	state.listenSocket = filepath.Join(dir, "fzf.sock")
 
 	initialRoot := activeRootAll
 	if len(cfg.roots) == 1 {
@@ -133,6 +133,25 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 		os.RemoveAll(dir)
 		return pickerState{}, err
 	}
+	for name, contents := range map[string][]byte{
+		"action-mode":     []byte(actionModeBrowse),
+		"action-request":  nil,
+		"action-target":   nil,
+		"action-query":    nil,
+		"action-input":    nil,
+		"action-key":      nil,
+		"action-position": nil,
+		"browse-footer":   []byte(createFooterText(cfg, initialRoot)),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), contents, 0o600); err != nil {
+			os.RemoveAll(dir)
+			return pickerState{}, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "actions.sh"), []byte(buildActionScript(state)), 0o700); err != nil {
+		os.RemoveAll(dir)
+		return pickerState{}, err
+	}
 
 	return state, nil
 }
@@ -147,21 +166,25 @@ func baseFzfArgs(cfg config, state pickerState) []string {
 		"--with-nth=5..",
 		"--nth=" + fzfSearchNth(cfg),
 		"--print-query",
-		"--expect=ctrl-e,ctrl-n",
 		"--query=" + cfg.initialQuery,
-		"--bind=enter:accept-or-print-query",
 	}
+	actionFile := shellSingleQuote(pickerActionPath(state, "actions.sh"))
+	args = append(args,
+		"--bind=enter:transform("+actionFile+" enter {1})",
+		"--bind=esc:transform("+actionFile+" escape {1})",
+		"--bind=ctrl-e:transform("+actionFile+" edit {1})",
+		"--bind=ctrl-n:transform("+actionFile+" create {1})",
+		"--bind=alt-x:transform("+actionFile+" menu {1})",
+		"--bind=alt-r:transform("+actionFile+" begin-rename {1})",
+		"--bind=alt-m:transform("+actionFile+" begin-move {1})",
+		"--bind=alt-d:transform("+actionFile+" begin-delete {1})",
+		"--bind=ctrl-y:transform("+actionFile+" confirm {1})",
+		"--bind=ctrl-r:transform("+actionFile+" root {1})",
+		"--bind=f5:transform("+actionFile+" refresh {1})",
+	)
 
-	if state.cycleFile != "" {
-		args = append(args,
-			"--bind=ctrl-r:execute-silent("+shellSingleQuote(state.cycleFile)+" "+shellSingleQuote(state.rootFile)+" "+shellSingleQuote(state.footerFile)+")+reload("+shellSingleQuote(state.filterFile)+" "+shellSingleQuote(state.rootFile)+" "+shellSingleQuote(state.candidatesFile)+")+transform-footer(cat "+shellSingleQuote(state.footerFile)+")",
-		)
-	}
 	if state.listenSocket != "" {
 		args = append(args, "--track", "--id-nth=1", "--listen="+state.listenSocket)
-	}
-	if state.refreshFile != "" {
-		args = append(args, "--bind=f5:execute-silent(printf 1 > "+shellSingleQuote(state.refreshFile)+")")
 	}
 
 	return args
@@ -322,7 +345,7 @@ func branchSearchText(branch string) string {
 }
 
 func defaultFooterText() string {
-	return "Enter open | Ctrl-E edit | Ctrl-N create | Esc quit"
+	return "Enter open | Ctrl-E edit | Alt-X actions | Esc quit"
 }
 
 func createFooterText(cfg config, root string) string {
@@ -331,10 +354,10 @@ func createFooterText(cfg config, root string) string {
 		refreshText = " | F5 refresh"
 	}
 	if len(cfg.roots) < 2 {
-		return "Enter open | Ctrl-E edit | Ctrl-N create" + refreshText + " | Esc quit"
+		return "Enter open | Ctrl-E edit | Ctrl-N create | Alt-X actions" + refreshText + " | Esc quit"
 	}
 
-	return renderFooterRootBadge(cfg, root) + "  Enter open | Ctrl-E edit | Ctrl-N create | Ctrl-R switch root" + refreshText + " | Esc quit"
+	return renderFooterRootBadge(cfg, root) + "  Enter open | Ctrl-E edit | Ctrl-N create | Alt-X actions | Ctrl-R switch root" + refreshText + " | Esc quit"
 }
 
 func pickerRootLabel(cfg config, root string) string {
@@ -358,6 +381,8 @@ func buildCycleRootScript(cfg config) string {
 	b.WriteString("#!/bin/sh\nset -eu\n")
 	b.WriteString("root_file=$1\n")
 	b.WriteString("footer_file=$2\n")
+	b.WriteString("mode_file=${3-}\n")
+	b.WriteString("if [ -n \"$mode_file\" ] && [ -f \"$mode_file\" ] && [ \"$(cat \"$mode_file\")\" != " + shellSingleQuote(actionModeBrowse) + " ]; then exit 0; fi\n")
 	fmt.Fprintf(&b, "current=%s\n", shellSingleQuote(activeRootAll))
 	b.WriteString("if [ -f \"$root_file\" ]; then\n")
 	b.WriteString("  current=$(cat \"$root_file\")\n")
@@ -381,6 +406,187 @@ func buildCycleRootScript(cfg config) string {
 	b.WriteString("esac\n")
 	b.WriteString("printf '%s' \"$next_root\" > \"$root_file\"\n")
 	b.WriteString("printf '%s' \"$next_footer\" > \"$footer_file\"\n")
+	return b.String()
+}
+
+func buildActionScript(state pickerState) string {
+	modeFile := pickerActionPath(state, "action-mode")
+	requestFile := pickerActionPath(state, "action-request")
+	targetFile := pickerActionPath(state, "action-target")
+	queryFile := pickerActionPath(state, "action-query")
+	inputFile := pickerActionPath(state, "action-input")
+	keyFile := pickerActionPath(state, "action-key")
+	positionFile := pickerActionPath(state, "action-position")
+	actionFooterFile := state.footerFile
+	browseFooterAction := pickerFooterAction(state)
+	modalFooterAction := pickerModalFooterAction(state)
+	rootAction := "ignore"
+	if state.cycleFile != "" {
+		rootAction = "execute-silent(" + shellSingleQuote(state.cycleFile) + " " + shellSingleQuote(state.rootFile) + " " + shellSingleQuote(pickerActionPath(state, "browse-footer")) + " " + shellSingleQuote(modeFile) + ")+reload(" + shellSingleQuote(state.filterFile) + " " + shellSingleQuote(state.rootFile) + " " + shellSingleQuote(state.candidatesFile) + ")+" + browseFooterAction
+	}
+
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\nset -eu\n")
+	b.WriteString("op=${1-}\n")
+	b.WriteString("target=${2-}\n")
+	fmt.Fprintf(&b, "mode_file=%s\n", shellSingleQuote(modeFile))
+	fmt.Fprintf(&b, "request_file=%s\n", shellSingleQuote(requestFile))
+	fmt.Fprintf(&b, "target_file=%s\n", shellSingleQuote(targetFile))
+	fmt.Fprintf(&b, "query_file=%s\n", shellSingleQuote(queryFile))
+	fmt.Fprintf(&b, "input_file=%s\n", shellSingleQuote(inputFile))
+	fmt.Fprintf(&b, "key_file=%s\n", shellSingleQuote(keyFile))
+	fmt.Fprintf(&b, "footer_file=%s\n", shellSingleQuote(actionFooterFile))
+	fmt.Fprintf(&b, "mode=$(cat %s 2>/dev/null || printf '%s')\n", shellSingleQuote(modeFile), actionModeBrowse)
+	b.WriteString(`write_file() {
+  value=$1
+  path=$2
+  tmp="$path.tmp.$$"
+  printf '%s' "$value" > "$tmp"
+  mv -f "$tmp" "$path"
+}
+request() {
+  write_file "$1" "$request_file"
+}
+`)
+
+	fmt.Fprintf(&b, "footer_action=%s\n", shellSingleQuote(modalFooterAction))
+	b.WriteString("restore_action() {\n")
+	fmt.Fprintf(&b, "  position=$(cat %s 2>/dev/null || printf '1')\n", shellSingleQuote(positionFile))
+	b.WriteString("  case \"$position\" in ''|*[!0-9]*) position=1;; esac\n")
+	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+enable-search+change-prompt()+%s\"\n", shellSingleQuote(queryFile), browseFooterAction)
+	b.WriteString("}\n")
+	b.WriteString("menu_action() {\n")
+	fmt.Fprintf(&b, "  position=$(cat %s 2>/dev/null || printf '1')\n", shellSingleQuote(positionFile))
+	b.WriteString("  case \"$position\" in ''|*[!0-9]*) position=1;; esac\n")
+	fmt.Fprintf(&b, "  write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeMenu))
+	fmt.Fprintf(&b, "  write_file %s \"$footer_file\"\n", shellSingleQuote(lifecycleActionMenuFooter()))
+	b.WriteString("  request menu\n")
+	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+disable-search+change-prompt()+%s\"\n", shellSingleQuote(queryFile), modalFooterAction)
+	b.WriteString("}\n")
+	b.WriteString("leave_action() {\n")
+	fmt.Fprintf(&b, "  write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeBrowse))
+	b.WriteString("  request cancel\n  restore_action\n")
+	b.WriteString("}\n")
+	b.WriteString("case \"$op\" in\n")
+	b.WriteString("  menu)\n")
+	b.WriteString("    case \"$mode\" in\n")
+	b.WriteString("      browse)\n")
+	b.WriteString("        if [ -z \"$target\" ]; then write_file " + shellSingleQuote(lifecycleErrorFooter("No directory selected")) + " \"$footer_file\"; printf '%s' \"$footer_action\"; exit 0; fi\n")
+	b.WriteString("        write_file \"$target\" \"$target_file\"\n")
+	b.WriteString("        write_file \"${FZF_QUERY-}\" \"$query_file\"\n")
+	fmt.Fprintf(&b, "        write_file \"${FZF_POS-1}\" %s\n", shellSingleQuote(pickerActionPath(state, "action-position")))
+	fmt.Fprintf(&b, "        write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeMenu))
+	fmt.Fprintf(&b, "        write_file %s \"$footer_file\"\n", shellSingleQuote(lifecycleActionMenuFooter()))
+	b.WriteString("        request menu\n        printf 'disable-search+%s' \"$footer_action\"\n        ;;\n")
+	b.WriteString("      menu) leave_action ;;\n")
+	b.WriteString("      rename|move|delete) menu_action ;;\n")
+	b.WriteString("      *) printf '%s' ignore ;;\n")
+	b.WriteString("    esac\n    ;;")
+	b.WriteByte('\n')
+
+	for _, item := range []struct {
+		op      string
+		mode    string
+		footer  string
+		prompt  string
+		request string
+	}{
+		{op: "begin-rename", mode: actionModeRename, footer: lifecycleRenameFooter(), prompt: "Rename: ", request: "rename"},
+		{op: "begin-move", mode: actionModeMove, footer: lifecycleMoveFooter(), prompt: "Move: ", request: "move"},
+	} {
+		fmt.Fprintf(&b, "  %s)\n", item.op)
+		b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeMenu) + " ]; then\n")
+		fmt.Fprintf(&b, "      write_file %s \"$mode_file\"\n", shellSingleQuote(item.mode))
+		fmt.Fprintf(&b, "      write_file %s \"$footer_file\"\n", shellSingleQuote(item.footer))
+		fmt.Fprintf(&b, "      current_value=$(cat %s 2>/dev/null || true)\n", shellSingleQuote(targetFile))
+		if item.op == "begin-rename" {
+			b.WriteString("      current_value=${current_value##*/}\n")
+		}
+		fmt.Fprintf(&b, "      write_file \"$current_value\" %s\n", shellSingleQuote(inputFile))
+		fmt.Fprintf(&b, "      request %s\n", item.request)
+		fmt.Fprintf(&b, "      printf '%%s' \"disable-search+transform-query(cat %s)+change-prompt(%s)+$footer_action\"\n", shellSingleQuote(inputFile), item.prompt)
+		fmt.Fprintf(&b, "    elif [ \"$mode\" = %s ]; then\n", shellSingleQuote(item.mode))
+		b.WriteString("      menu_action\n")
+		b.WriteString("    else\n      printf '%s' ignore\n    fi\n    ;;")
+		b.WriteByte('\n')
+	}
+
+	b.WriteString("  begin-delete)\n")
+	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeMenu) + " ]; then\n")
+	fmt.Fprintf(&b, "      locked_target=$(cat %s 2>/dev/null || true)\n", shellSingleQuote(targetFile))
+	fmt.Fprintf(&b, "      write_file \"Delete $locked_target? Ctrl-Y confirm | Alt-D menu\" \"$footer_file\"\n")
+	fmt.Fprintf(&b, "      write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeDelete))
+	b.WriteString("      request delete\n      printf '%s' \"$footer_action\"\n")
+	b.WriteString("    elif [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then\n")
+	b.WriteString("      menu_action\n")
+	b.WriteString("    else\n      printf '%s' ignore\n    fi\n    ;;")
+	b.WriteByte('\n')
+
+	b.WriteString("  submit)\n")
+	b.WriteString("    case \"$mode\" in\n")
+	for _, mode := range []string{actionModeRename, actionModeMove} {
+		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; request submit; printf '%%s' ignore ;;\n", mode)
+	}
+	b.WriteString("      menu) leave_action ;;")
+	b.WriteByte('\n')
+	b.WriteString("      *) printf '%s' ignore ;;")
+	b.WriteByte('\n')
+	b.WriteString("    esac\n    ;;")
+	b.WriteByte('\n')
+
+	b.WriteString("  confirm)\n")
+	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then request submit; fi\n")
+	b.WriteString("    printf '%s' ignore\n    ;;")
+	b.WriteByte('\n')
+	b.WriteString("  cancel)\n")
+	b.WriteString("    if [ \"$mode\" != " + shellSingleQuote(actionModeBrowse) + " ]; then leave_action; else printf '%s' ignore; fi\n    ;;")
+	b.WriteByte('\n')
+
+	b.WriteString("  enter)\n")
+	b.WriteString("    case \"$mode\" in\n")
+	b.WriteString("      browse) printf '%s' accept-or-print-query ;;")
+	b.WriteByte('\n')
+	b.WriteString("      menu) printf '%s' ignore ;;")
+	b.WriteByte('\n')
+	for _, mode := range []string{actionModeRename, actionModeMove} {
+		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; request submit; printf '%%s' ignore ;;\n", mode)
+	}
+	b.WriteString("      *) printf '%s' ignore ;;")
+	b.WriteByte('\n')
+	b.WriteString("    esac\n    ;;")
+	b.WriteByte('\n')
+
+	b.WriteString("  escape)\n")
+	b.WriteString("    case \"$mode\" in\n      browse) printf '%s' abort ;;\n      menu) leave_action ;;\n      rename|move|delete) menu_action ;;\n      *) printf '%s' ignore ;;\n    esac\n")
+	b.WriteString("    ;;")
+	b.WriteByte('\n')
+
+	for _, item := range []struct {
+		op  string
+		key string
+	}{
+		{op: "edit", key: "ctrl-e"},
+		{op: "create", key: "ctrl-n"},
+	} {
+		fmt.Fprintf(&b, "  %s)\n", item.op)
+		b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeBrowse) + " ]; then\n")
+		fmt.Fprintf(&b, "      write_file %s \"$key_file\"\n", shellSingleQuote(item.key))
+		b.WriteString("      printf '%s' accept\n")
+		b.WriteString("    else\n      printf '%s' ignore\n    fi\n    ;;")
+		b.WriteByte('\n')
+	}
+
+	b.WriteString("  root)\n")
+	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeBrowse) + " ]; then printf '%s' " + shellSingleQuote(rootAction) + "; else printf '%s' ignore; fi\n")
+	b.WriteString("    ;;")
+	b.WriteByte('\n')
+	b.WriteString("  refresh)\n")
+	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeBrowse) + " ]; then printf 1 > " + shellSingleQuote(state.refreshFile) + "; fi\n")
+	b.WriteString("    printf '%s' ignore\n")
+	b.WriteString("    ;;")
+	b.WriteString("\n  *) printf '%s' ignore\n    ;;")
+	b.WriteByte('\n')
+	b.WriteString("esac\n")
 	return b.String()
 }
 
