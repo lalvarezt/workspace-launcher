@@ -373,3 +373,48 @@ func TestActionRequestLoadsTargetAfterCoalescedTransitions(t *testing.T) {
 		})
 	}
 }
+
+func TestReloadAndFooterRespectActionMode(t *testing.T) {
+	dir := t.TempDir()
+	state := pickerState{
+		dir:            dir,
+		footerFile:     filepath.Join(dir, "footer"),
+		filterFile:     filepath.Join(dir, "filter.sh"),
+		rootFile:       filepath.Join(dir, "root"),
+		candidatesFile: filepath.Join(dir, "candidates"),
+	}
+	script := filepath.Join(dir, "actions.sh")
+	if err := os.WriteFile(script, []byte(buildActionScript(state)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{actionModeBrowse, actionModeMenu, actionModeRename, actionModeMove, actionModeDelete, actionModeBusy} {
+		t.Run(mode, func(t *testing.T) {
+			if err := os.WriteFile(pickerActionPath(state, "action-mode"), []byte(mode), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			output, err := exec.Command(script, "reload").CombinedOutput()
+			if err != nil {
+				t.Fatalf("reload: %v\n%s", err, output)
+			}
+			if mode == actionModeBrowse {
+				want := "reload(" + shellSingleQuote(state.filterFile) + " " + shellSingleQuote(state.rootFile) + " " + shellSingleQuote(state.candidatesFile) + ")"
+				if string(output) != want {
+					t.Fatalf("reload = %q, want %q", output, want)
+				}
+			} else if len(output) != 0 {
+				t.Fatalf("reload disturbed modal mode: %s", output)
+			}
+			output, err = exec.Command(script, "footer").CombinedOutput()
+			if err != nil {
+				t.Fatalf("footer: %v\n%s", err, output)
+			}
+			want := pickerModalFooterAction(state)
+			if mode == actionModeBrowse {
+				want = pickerFooterAction(state)
+			}
+			if string(output) != want {
+				t.Fatalf("footer = %q, want %q", output, want)
+			}
+		})
+	}
+}

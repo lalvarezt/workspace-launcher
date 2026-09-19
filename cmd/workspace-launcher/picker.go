@@ -170,6 +170,7 @@ func baseFzfArgs(cfg config, state pickerState) []string {
 	}
 	actionFile := shellSingleQuote(pickerActionPath(state, "actions.sh"))
 	args = append(args,
+		"--bind=load:transform("+actionFile+" footer)",
 		"--bind=enter:transform("+actionFile+" enter {1})",
 		"--bind=esc:transform("+actionFile+" escape {1})",
 		"--bind=ctrl-e:transform("+actionFile+" edit {1})",
@@ -468,6 +469,11 @@ request() {
 	b.WriteString("  request cancel\n  restore_action\n")
 	b.WriteString("}\n")
 	b.WriteString("case \"$op\" in\n")
+	b.WriteString("  footer)\n")
+	fmt.Fprintf(&b, "    if [ \"$mode\" = browse ]; then printf '%%s' %s; else printf '%%s' %s; fi\n    ;;\n", shellSingleQuote(browseFooterAction), shellSingleQuote(modalFooterAction))
+	b.WriteString("  reload)\n")
+	reload := "reload(" + shellSingleQuote(state.filterFile) + " " + shellSingleQuote(state.rootFile) + " " + shellSingleQuote(state.candidatesFile) + ")"
+	fmt.Fprintf(&b, "    if [ \"$mode\" = browse ]; then printf '%%s' %s; fi\n    ;;\n", shellSingleQuote(reload))
 	b.WriteString("  menu)\n")
 	b.WriteString("    case \"$mode\" in\n")
 	b.WriteString("      browse)\n")

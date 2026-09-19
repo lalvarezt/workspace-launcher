@@ -651,11 +651,9 @@ func (r *pickerRuntime) modalFooterAction() string {
 }
 
 func (r *pickerRuntime) reloadAction() string {
-	command := shellSingleQuote(r.state.filterFile) + " " + shellSingleQuote(r.state.rootFile) + " " + shellSingleQuote(r.state.candidatesFile)
 	// The mode check runs inside fzf so an already queued reload cannot disturb
 	// an action opened after the runtime's own mode check.
-	action := "reload(" + command + ")"
-	return "transform(if [ \"$(cat " + shellSingleQuote(pickerActionPath(r.state, "action-mode")) + ")\" = browse ]; then printf '%s' " + shellSingleQuote(action) + "; fi)"
+	return "transform(" + shellSingleQuote(pickerActionPath(r.state, "actions.sh")) + " reload)"
 }
 
 func (r *pickerRuntime) sendAction(action string) error {

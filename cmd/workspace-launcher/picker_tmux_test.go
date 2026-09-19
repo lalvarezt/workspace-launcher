@@ -20,7 +20,7 @@ type tmuxPicker struct {
 	alpha   string
 }
 
-func newTmuxPicker(t *testing.T) *tmuxPicker {
+func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skipf("tmux is unavailable: %v", err)
@@ -86,11 +86,15 @@ func newTmuxPicker(t *testing.T) *tmuxPicker {
 		"HOME=" + shellQuote(configHome),
 		"XDG_CONFIG_HOME=" + shellQuote(configHome),
 		"XDG_DATA_HOME=" + shellQuote(dataHome),
+		"XDG_STATE_HOME=" + shellQuote(t.TempDir()),
 		shellQuote(binary),
 		"--fzf-style", "plain",
 		"--no-git", "--no-language", "--no-dirty", "--jobs", "1",
 		shellQuote(root),
 	}, " ")
+	for _, extraRoot := range extraRoots {
+		command += " " + shellQuote(extraRoot)
+	}
 	picker.sendLiteral(t, command)
 	picker.key(t, "Enter")
 	picker.waitFor(t, "initial picker", func(screen string) bool {
@@ -197,6 +201,49 @@ func TestTmuxAltXRepeatedMenuToggle(t *testing.T) {
 	picker.waitFor(t, "Alt-X to re-enter the action menu", actionMenuVisible)
 	picker.key(t, "M-x")
 	picker.waitFor(t, "Alt-X to close the action menu again", browseVisible)
+}
+
+func TestTmuxRenameSubmission(t *testing.T) {
+	picker := newTmuxPicker(t)
+	picker.openActionMenu(t)
+	picker.key(t, "M-r")
+	picker.waitFor(t, "rename input", func(screen string) bool {
+		return strings.Contains(screen, "Rename: alpha")
+	})
+	picker.key(t, "C-u")
+	picker.literal(t, "renamed workspace")
+	picker.key(t, "Enter")
+	picker.waitFor(t, "renamed workspace in browse results", func(screen string) bool {
+		return browseVisible(screen) && hasAll(screen, "Renamed workspace", "renamed workspace", "bravo", "charlie")
+	})
+	if _, err := os.Stat(filepath.Join(picker.root, "renamed workspace")); err != nil {
+		t.Fatalf("rename did not create destination: %v", err)
+	}
+	if _, err := os.Lstat(picker.alpha); !os.IsNotExist(err) {
+		t.Fatalf("rename retained source directory: %v", err)
+	}
+}
+
+func TestTmuxMoveSubmission(t *testing.T) {
+	destination := t.TempDir()
+	picker := newTmuxPicker(t, destination)
+	picker.openActionMenu(t)
+	picker.key(t, "M-m")
+	picker.waitFor(t, "move input", func(screen string) bool {
+		return strings.Contains(screen, "Move: "+picker.alpha)
+	})
+	picker.key(t, "C-u")
+	picker.literal(t, destination)
+	picker.key(t, "Enter")
+	picker.waitFor(t, "moved workspace in browse results", func(screen string) bool {
+		return browseVisible(screen) && hasAll(screen, "Moved workspace", "alpha", "bravo", "charlie")
+	})
+	if _, err := os.Stat(filepath.Join(destination, "alpha")); err != nil {
+		t.Fatalf("move did not create destination: %v", err)
+	}
+	if _, err := os.Lstat(picker.alpha); !os.IsNotExist(err) {
+		t.Fatalf("move retained source directory: %v", err)
+	}
 }
 
 func (p *tmuxPicker) openActionMenu(t *testing.T) {
