@@ -130,7 +130,6 @@ func (r *pickerRuntime) loop() {
 		case <-pollTicker.C:
 			if request := r.consumeActionRequest(); request != "" {
 				r.handleActionRequest(request, updates, done)
-				r.clearActionRequest(request)
 				pendingFlush = false
 			}
 			if !r.modalActive() {
@@ -444,23 +443,18 @@ func (r *pickerRuntime) consumeActionRequest() string {
 	if path == "" {
 		return ""
 	}
-	content, err := os.ReadFile(path)
+	// The shell publishes requests with rename. Claim the current file before
+	// reading it so a later transition cannot be erased by acknowledgement.
+	claimed := path + ".processing"
+	if err := os.Rename(path, claimed); err != nil {
+		return ""
+	}
+	defer os.Remove(claimed)
+	content, err := os.ReadFile(claimed)
 	if err != nil || len(content) == 0 {
 		return ""
 	}
 	return strings.TrimSpace(string(content))
-}
-
-func (r *pickerRuntime) clearActionRequest(expected string) {
-	path := pickerActionPath(r.state, "action-request")
-	if path == "" {
-		return
-	}
-	content, err := os.ReadFile(path)
-	if err != nil || strings.TrimSpace(string(content)) != expected {
-		return
-	}
-	_ = os.WriteFile(path, nil, 0o600)
 }
 
 func (r *pickerRuntime) setActionMode(mode string) error {
@@ -504,32 +498,22 @@ func (r *pickerRuntime) writeActionFooter(footer string) error {
 	return os.WriteFile(path, []byte(footer), 0o600)
 }
 
-func (r *pickerRuntime) rememberActionTarget(target string) error {
-	if strings.TrimSpace(target) == "" {
-		return errors.New("no workspace selected")
-	}
-	r.actionTarget = target
-	path := pickerActionPath(r.state, "action-target")
-	if path != "" {
-		if err := os.WriteFile(path, []byte(target), 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
 	mode := r.syncActionMode()
+	if mode == actionModeMenu || mode == actionModeRename || mode == actionModeMove || mode == actionModeDelete {
+		// UI transitions can replace one another between polls. The files hold
+		// the locked selection even when the runtime never observed menu entry.
+		target, err := r.actionValue("action-target")
+		if err != nil || strings.TrimSpace(target) == "" {
+			r.restoreLifecycleAction("Action failed: no workspace selected")
+			return
+		}
+		r.actionTarget = target
+		r.actionQuery, _ = r.actionValue("action-query")
+	}
 	switch request {
 	case "menu":
-		query, _ := r.actionValue("action-query")
-		target, err := r.actionValue("action-target")
-		r.actionQuery = query
-		if err == nil {
-			err = r.rememberActionTarget(target)
-		}
-		if err != nil {
-			r.restoreLifecycleAction("Action failed: " + err.Error())
+		if mode != actionModeMenu {
 			return
 		}
 		r.actionMode = actionModeMenu

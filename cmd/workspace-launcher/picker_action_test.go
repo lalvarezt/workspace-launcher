@@ -240,7 +240,7 @@ func TestPickerBindsAltXActionToggle(t *testing.T) {
 	}
 }
 
-func TestClearActionRequestPreservesNewerTransition(t *testing.T) {
+func TestConsumeActionRequestPreservesNewerTransition(t *testing.T) {
 	dir := t.TempDir()
 	state := pickerState{dir: dir}
 	requestFile := pickerActionPath(state, "action-request")
@@ -249,22 +249,18 @@ func TestClearActionRequestPreservesNewerTransition(t *testing.T) {
 	}
 
 	runtime := &pickerRuntime{state: state}
-	runtime.clearActionRequest("cancel")
-	request, err := os.ReadFile(requestFile)
-	if err != nil {
-		t.Fatalf("read preserved action request: %v", err)
+	if got := runtime.consumeActionRequest(); got != "menu" {
+		t.Fatalf("first request = %q, want menu", got)
 	}
-	if string(request) != "menu" {
-		t.Fatalf("preserved action request = %q, want menu", request)
+	// A repeated transition is still a new request, even with identical text.
+	if err := os.WriteFile(requestFile, []byte("menu"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-
-	runtime.clearActionRequest("menu")
-	request, err = os.ReadFile(requestFile)
-	if err != nil {
-		t.Fatalf("read cleared action request: %v", err)
+	if got := runtime.consumeActionRequest(); got != "menu" {
+		t.Fatalf("second request = %q, want menu", got)
 	}
-	if len(request) != 0 {
-		t.Fatalf("cleared action request = %q, want empty", request)
+	if got := runtime.consumeActionRequest(); got != "" {
+		t.Fatalf("consumed request again: %q", got)
 	}
 }
 
@@ -344,5 +340,36 @@ func TestActionRequestUsesModeFileAsSourceOfTruth(t *testing.T) {
 	}
 	if runtime.actionTarget != "" || runtime.actionQuery != "" {
 		t.Fatalf("stale action state = target %q, query %q", runtime.actionTarget, runtime.actionQuery)
+	}
+}
+
+func TestActionRequestLoadsTargetAfterCoalescedTransitions(t *testing.T) {
+	for _, mode := range []string{actionModeRename, actionModeMove, actionModeDelete} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			state := pickerState{dir: dir, footerFile: filepath.Join(dir, "footer")}
+			script := filepath.Join(dir, "actions.sh")
+			if err := os.WriteFile(script, []byte(buildActionScript(state)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "selected")
+			for _, op := range []string{"menu", "begin-" + mode} {
+				cmd := exec.Command(script, op, target)
+				cmd.Env = append(os.Environ(), "FZF_QUERY=saved query")
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v\n%s", op, err, output)
+				}
+			}
+			// Both shell transitions complete before the runtime gets a poll.
+			runtime := &pickerRuntime{state: state, actionTarget: "/stale/selection"}
+			request := runtime.consumeActionRequest()
+			runtime.handleActionRequest(request, make(chan dirtyUpdate), make(chan dirtyBatchDone))
+			if runtime.actionTarget != target {
+				t.Fatalf("selected target = %q, want %q", runtime.actionTarget, target)
+			}
+			if runtime.actionQuery != "saved query" {
+				t.Fatalf("saved query = %q", runtime.actionQuery)
+			}
+		})
 	}
 }
