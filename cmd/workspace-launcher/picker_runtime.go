@@ -367,6 +367,11 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 	r.stopDirtyStatus()
 	r.generation++
 
+	// Mutations and other launcher processes can change pins and visit times.
+	// Keep the last readable history if a concurrent update is unavailable.
+	if state, err := loadWorkspaceState(); err == nil {
+		r.cfg.state = state
+	}
 	scanCfg := r.cfg
 	if root != activeRootAll {
 		scanCfg.roots = []string{root}
@@ -376,7 +381,6 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 		_ = r.setFooter("Refresh failed")
 		return err
 	}
-	sortCandidates(fresh)
 
 	r.mu.Lock()
 	if root == activeRootAll {
@@ -390,7 +394,6 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 			}
 		}
 		merged = append(merged, fresh...)
-		sortCandidates(merged)
 		details := make([]repoDetails, len(merged))
 		for i := range merged {
 			if merged[i].detail != nil {
@@ -399,6 +402,7 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 		}
 		r.candidates = renderCandidates(r.cfg, details)
 	}
+	sortCandidates(r.candidates)
 	// Refresh can add, remove, and reorder candidates. Flushes preserve order.
 	r.candidateIndex = nil
 	r.changedRows = nil

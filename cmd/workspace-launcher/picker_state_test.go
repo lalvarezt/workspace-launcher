@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -31,6 +32,87 @@ func TestPickerStateSupportsLongTemporaryDirectory(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o700 {
 		t.Fatalf("picker directory permissions = %o, want 700", info.Mode().Perm())
+	}
+}
+
+func TestPickerRefreshPreservesRenamedWorkspaceHistory(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	target := filepath.Join(root, "workspace")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entry := workspaceEntry{Pinned: true, LastOpened: 123}
+	if err := updateWorkspaceState(func(state workspaceState) { state[target] = entry }); err != nil {
+		t.Fatal(err)
+	}
+	cfg := benchmarkConfig(root, 1, recencyOpened)
+	cfg.state = workspaceState{target: entry}
+	newPath, err := lifecycleRename(cfg, target, "renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := pickerRuntime{
+		cfg: cfg, ctx: context.Background(), activeRoot: root,
+		state: pickerState{candidatesFile: filepath.Join(t.TempDir(), "candidates")},
+	}
+	if err := runtime.refreshRoot(activeRootAll, make(chan dirtyUpdate), make(chan dirtyBatchDone)); err != nil {
+		t.Fatal(err)
+	}
+	if len(runtime.candidates) != 1 {
+		t.Fatalf("candidates after rename = %d, want 1", len(runtime.candidates))
+	}
+	candidate := runtime.candidates[0]
+	if candidate.path != newPath || !candidate.pinned || candidate.opened != entry.LastOpened {
+		t.Fatalf("renamed candidate = path %q, pinned %v, opened %d", candidate.path, candidate.pinned, candidate.opened)
+	}
+}
+
+func TestPickerPartialRefreshReranksHistoryAcrossRoots(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	roots := []string{t.TempDir(), t.TempDir()}
+	paths := []string{filepath.Join(roots[0], "alpha"), filepath.Join(roots[1], "bravo")}
+	for _, path := range paths {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := benchmarkConfig(roots[0], 1, recencyOpened)
+	cfg.roots = roots
+	cfg.state = workspaceState{paths[0]: {Pinned: true, LastOpened: 10}}
+	candidates, err := buildCandidates(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updateWorkspaceState(func(state workspaceState) {
+		state[paths[1]] = workspaceEntry{Pinned: true, LastOpened: 20}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtime := pickerRuntime{
+		cfg: cfg, candidates: candidates, ctx: context.Background(), activeRoot: roots[0],
+		state: pickerState{candidatesFile: filepath.Join(t.TempDir(), "candidates")},
+	}
+	for _, corruptHistory := range []bool{false, true} {
+		if corruptHistory {
+			path, err := workspaceStatePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("invalid JSON"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := runtime.refreshRoot(roots[0], make(chan dirtyUpdate), make(chan dirtyBatchDone)); err != nil {
+			t.Fatal(err)
+		}
+		if len(runtime.candidates) != 2 {
+			t.Fatalf("partial refresh lost candidates: %d", len(runtime.candidates))
+		}
+		first, second := runtime.candidates[0], runtime.candidates[1]
+		if first.path != paths[1] || !first.pinned || first.opened != 20 || second.pinned {
+			t.Fatalf("partial refresh retained stale history or order: corrupt=%v, first=%+v, second=%+v", corruptHistory, first, second)
+		}
 	}
 }
 
