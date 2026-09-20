@@ -123,3 +123,27 @@ func BenchmarkCollectDirFacts_NoMarkers(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkValidateLifecycleGitTree(b *testing.B) {
+	for _, count := range []int{1000, 10000} {
+		b.Run(fmt.Sprintf("files_%d", count), func(b *testing.B) {
+			root := b.TempDir()
+			for i := range count {
+				dir := filepath.Join(root, fmt.Sprintf("package-%03d", i/100))
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					b.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%05d", i)), nil, 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if err := validateLifecycleGitTree(root); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

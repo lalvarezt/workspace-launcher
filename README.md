@@ -183,7 +183,28 @@ recording history again. State commands run without fzf or configured scan roots
 - `Ctrl-E`: open the selected directory in `$VISUAL` or `$EDITOR`
 - `Ctrl-R`: cycle the active create root in multi-root mode
 - `F5`: rescan the active root without clearing the query or selection
-- `Esc`: quit
+- `Alt-X`: open or close the action menu for the selected workspace
+- `Alt-R`: open rename from the action menu; press again to return to the menu
+- `Alt-M`: open move from the action menu; press again to return to the menu
+- `Alt-D`: open delete confirmation from the action menu; press again to return to the menu
+- `Ctrl-Y`: confirm deletion while the delete prompt is open
+- `Esc`: return from an action prompt to the menu, close the menu, or quit while browsing
+
+Rename accepts a new directory name. Move accepts a configured root path. Press
+`Enter` to apply either action. Successful actions refresh the picker and preserve
+the browsing query. Rename and move transfer pins and visit history to the new path.
+
+Delete moves the workspace to recoverable trash and removes its pins and visit
+history. It uses the first available command: `gio trash`, `trash-put`, or `trash`.
+If no command is available or the command fails, deletion reports an error.
+
+Actions reject configured roots, folders containing configured roots, symlink
+workspaces, and Git layouts that cannot be relocated safely. This includes nested
+linked worktrees and repositories with linked worktrees. A submodule cannot be
+mutated on its own, but it can move with its parent when its relative Git directory
+remains inside the workspace. Move destinations must be configured roots and cannot
+be symlinks. Rename and move fail if the destination exists or the filesystem
+cannot rename the directory, including moves across filesystems.
 
 ## Picker Styling
 

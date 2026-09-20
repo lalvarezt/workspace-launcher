@@ -150,6 +150,86 @@ func TestLifecycleRelocationRejectsExistingDestination(t *testing.T) {
 	}
 }
 
+func TestLifecycleRejectsNestedWorktrees(t *testing.T) {
+	for _, layout := range []string{"main repository", "linked checkout", "bare repository"} {
+		for _, operation := range []string{"rename", "move", "delete"} {
+			t.Run(layout+"/"+operation, func(t *testing.T) {
+				t.Setenv("XDG_STATE_HOME", t.TempDir())
+				root, destination := t.TempDir(), t.TempDir()
+				target := filepath.Join(root, "group")
+				if err := os.Mkdir(target, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				repo := initTestRepo(t)
+				commitAt(t, repo, "1700000000", "initial")
+				checkout := filepath.Join(t.TempDir(), "checkout")
+				switch layout {
+				case "main repository":
+					nested := filepath.Join(target, "repo")
+					if err := os.Rename(repo, nested); err != nil {
+						t.Fatal(err)
+					}
+					repo = nested
+				case "bare repository":
+					bare := filepath.Join(target, "repo.git")
+					runGit(t, root, "clone", "--bare", repo, bare)
+					repo = bare
+				default:
+					checkout = filepath.Join(target, "checkout")
+				}
+				runGit(t, repo, "worktree", "add", "--detach", checkout)
+				// Never invoke the user's trash program if validation regresses.
+				bin := t.TempDir()
+				if err := os.WriteFile(filepath.Join(bin, "gio"), []byte("#!/bin/sh\nexit 99\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				originalPath := os.Getenv("PATH")
+				t.Setenv("PATH", bin)
+				cfg := config{roots: []string{root, destination}}
+				var err error
+				switch operation {
+				case "rename":
+					_, err = lifecycleRename(cfg, target, "renamed")
+				case "move":
+					_, err = lifecycleMove(cfg, target, destination)
+				case "delete":
+					_, err = lifecycleDeleteWithResult(cfg, target)
+				}
+				if err == nil || strings.Contains(err.Error(), "trash") {
+					t.Fatalf("nested worktree was not protected: %v", err)
+				}
+				t.Setenv("PATH", originalPath)
+				runGit(t, repo, "rev-parse", "--verify", "HEAD")
+				runGit(t, checkout, "status", "--porcelain")
+			})
+		}
+	}
+}
+
+func TestLifecycleRelocatesNestedRepositoryWithSubmodule(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	target := filepath.Join(root, "group")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo := initTestRepo(t)
+	commitAt(t, repo, "1700000000", "parent")
+	nested := filepath.Join(target, "repo")
+	if err := os.Rename(repo, nested); err != nil {
+		t.Fatal(err)
+	}
+	submodule := initTestRepo(t)
+	commitAt(t, submodule, "1700000000", "child")
+	runGit(t, nested, "-c", "protocol.file.allow=always", "submodule", "add", submodule, "child")
+	renamed, err := lifecycleRename(config{roots: []string{root}}, target, "renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, filepath.Join(renamed, "repo"), "status", "--porcelain")
+	runGit(t, filepath.Join(renamed, "repo", "child"), "status", "--porcelain")
+}
+
 func TestLifecycleRenameReportsHistoryFailureAfterMutation(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root := t.TempDir()

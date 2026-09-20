@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,21 +127,86 @@ func validateLifecycleTarget(cfg config, target string) (string, error) {
 	if _, err := lifecycleRootForTarget(cfg, target); err != nil {
 		return "", err
 	}
-	gitInfo, err := os.Lstat(filepath.Join(target, ".git"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("inspect Git directory: %w", err)
-	}
-	if err == nil && !gitInfo.IsDir() {
-		return "", errors.New("linked Git worktrees, submodules, and symlink Git directories cannot be mutated")
-	}
-	entries, err := os.ReadDir(filepath.Join(target, ".git", "worktrees"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("inspect Git worktree registrations: %w", err)
-	}
-	if len(entries) > 0 {
-		return "", errors.New("git repositories with linked worktrees cannot be mutated")
+	if err := validateLifecycleGitTree(target); err != nil {
+		return "", err
 	}
 	return target, nil
+}
+
+func validateLifecycleGitTree(target string) error {
+	return filepath.WalkDir(target, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return fmt.Errorf("inspect workspace contents: %w", err)
+		}
+		// Bare repositories have no .git entry. HEAD sorts before the object
+		// database, so recognizing it also avoids walking every Git object.
+		if entry.Name() == "HEAD" && entry.Type().IsRegular() {
+			gitDir := filepath.Dir(path)
+			for _, name := range []string{"objects", "refs"} {
+				info, err := os.Stat(filepath.Join(gitDir, name))
+				if errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
+				if err != nil {
+					return fmt.Errorf("inspect bare Git directory: %w", err)
+				}
+				if !info.IsDir() {
+					return nil
+				}
+			}
+			if err := validateLifecycleGitWorktrees(gitDir); err != nil {
+				return err
+			}
+			return filepath.SkipDir
+		}
+		if entry.Name() != ".git" {
+			return nil
+		}
+		gitDir := path
+		if !entry.IsDir() {
+			if filepath.Dir(path) == target || !entry.Type().IsRegular() {
+				return errors.New("linked Git worktrees, submodules, and symlink Git directories cannot be mutated")
+			}
+			// A nested submodule can move with its parent when its relative Git
+			// directory remains inside the selected workspace.
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("read Git directory reference: %w", err)
+			}
+			reference, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+			if !ok || reference == "" || filepath.IsAbs(reference) {
+				return errors.New("workspace contains a Git directory reference that cannot be relocated")
+			}
+			gitDir, err = filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), reference))
+			if err != nil {
+				return fmt.Errorf("resolve Git directory reference: %w", err)
+			}
+			if !lifecycleIsWithin(target, gitDir) {
+				return errors.New("workspace contains an external Git directory reference")
+			}
+			if _, err := os.Lstat(filepath.Join(gitDir, "commondir")); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("linked Git worktrees cannot be mutated")
+			}
+		}
+		if err := validateLifecycleGitWorktrees(gitDir); err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+}
+
+func validateLifecycleGitWorktrees(gitDir string) error {
+	entries, err := os.ReadDir(filepath.Join(gitDir, "worktrees"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect Git worktree registrations: %w", err)
+	}
+	if len(entries) > 0 {
+		return errors.New("git repositories with linked worktrees cannot be mutated")
+	}
+	return nil
 }
 
 func lifecycleRename(cfg config, target, name string) (string, error) {

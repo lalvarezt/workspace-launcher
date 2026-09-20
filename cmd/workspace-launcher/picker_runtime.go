@@ -42,6 +42,7 @@ type pickerRuntime struct {
 	candidateIndex map[string]int
 	changedRows    []bool
 	renderedWidths [5]int
+	layoutDetails  []repoDetails
 
 	mu           sync.RWMutex
 	ctx          context.Context
@@ -313,10 +314,15 @@ func (r *pickerRuntime) dirtyJobsForRoot(root string) []dirtyJob {
 
 func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 	r.mu.Lock()
-	details := make([]repoDetails, len(r.candidates))
+	if len(r.layoutDetails) != len(r.candidates) {
+		r.layoutDetails = make([]repoDetails, len(r.candidates))
+	}
+	details := r.layoutDetails
 	for i := range r.candidates {
 		if r.candidates[i].detail != nil {
 			details[i] = *r.candidates[i].detail
+		} else {
+			details[i] = repoDetails{}
 		}
 	}
 	cfg := candidateLayout(r.cfg, details)
@@ -325,9 +331,13 @@ func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 	snapshot := make([]candidate, len(r.candidates))
 	for i := range r.candidates {
 		if layoutChanged {
-			snapshot[i] = renderCandidate(cfg, &details[i])
+			detail := r.candidates[i].detail
+			if detail == nil {
+				detail = &repoDetails{}
+			}
+			snapshot[i] = renderCandidate(cfg, detail)
 		} else if i < len(r.changedRows) && r.changedRows[i] {
-			// Reuse the row's detail so it cannot retain the temporary slice.
+			// Candidate details must not point into the reusable layout buffer.
 			snapshot[i] = renderCandidate(cfg, r.candidates[i].detail)
 		} else {
 			snapshot[i] = r.candidates[i]
@@ -419,6 +429,7 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 	r.candidateIndex = nil
 	r.changedRows = nil
 	r.renderedWidths = [5]int{}
+	r.layoutDetails = nil
 	snapshot := make([]candidate, len(r.candidates))
 	copy(snapshot, r.candidates)
 	r.mu.Unlock()

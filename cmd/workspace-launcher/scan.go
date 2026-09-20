@@ -368,7 +368,7 @@ func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 		} else {
 			// Large directories usually contain unrelated files. Only .git
 			// needs type information, so avoid allocating a DirEntry per file.
-			names, readErr = file.Readdirnames(16)
+			names, readErr = file.Readdirnames(256)
 		}
 		for i, name := range names {
 			switch name {
