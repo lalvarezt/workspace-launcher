@@ -14,7 +14,7 @@ import (
 var defaultTmuxTestFzf = filepath.Join(os.Getenv("HOME"), ".local", "bin", "fzf")
 
 type tmuxPicker struct {
-	session string
+	socket  string
 	target  string
 	root    string
 	alpha   string
@@ -64,24 +64,24 @@ func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 	}
 
 	session := fmt.Sprintf("workspace-launcher-tmux-%d", time.Now().UnixNano())
-	if _, err := runTmux("new-session", "-d", "-s", session, "-x", "140", "-y", "45"); err != nil {
-		t.Fatalf("create tmux test session: %v", err)
-	}
 	picker := &tmuxPicker{
-		session: session,
-		target:  session,
-		root:    root,
-		alpha:   filepath.Join(root, "alpha"),
+		target: session,
+		root:   root,
+		alpha:  filepath.Join(root, "alpha"),
 	}
 	tempDir, err := os.MkdirTemp("/tmp", "wl-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	picker.tempDir = tempDir
+	picker.socket = filepath.Join(tempDir, "tmux.sock")
 	t.Cleanup(func() {
-		_, _ = runTmux("kill-session", "-t", picker.session)
+		_, _ = picker.runTmux("kill-server")
 		_ = os.RemoveAll(picker.tempDir)
 	})
+	if _, err := picker.runTmux("new-session", "-d", "-s", session, "-x", "140", "-y", "45", "/bin/sh"); err != nil {
+		t.Fatalf("create tmux test session: %v", err)
+	}
 
 	configHome := t.TempDir()
 	dataHome := t.TempDir()
@@ -352,21 +352,21 @@ func (p *tmuxPicker) openActionMenu(t *testing.T) {
 
 func (p *tmuxPicker) key(t *testing.T, key string) {
 	t.Helper()
-	if _, err := runTmux("send-keys", "-t", p.target, key); err != nil {
+	if _, err := p.runTmux("send-keys", "-t", p.target, key); err != nil {
 		t.Fatalf("send tmux key %s: %v", key, err)
 	}
 }
 
 func (p *tmuxPicker) literal(t *testing.T, value string) {
 	t.Helper()
-	if _, err := runTmux("send-keys", "-t", p.target, "-l", value); err != nil {
+	if _, err := p.runTmux("send-keys", "-t", p.target, "-l", value); err != nil {
 		t.Fatalf("send tmux text %q: %v", value, err)
 	}
 }
 
 func (p *tmuxPicker) sendLiteral(t *testing.T, value string) {
 	t.Helper()
-	if _, err := runTmux("send-keys", "-t", p.target, "-l", value); err != nil {
+	if _, err := p.runTmux("send-keys", "-t", p.target, "-l", value); err != nil {
 		t.Fatalf("send tmux command: %v", err)
 	}
 }
@@ -388,7 +388,7 @@ func (p *tmuxPicker) waitFor(t *testing.T, description string, predicate func(st
 
 func (p *tmuxPicker) capture(t *testing.T) string {
 	t.Helper()
-	output, err := runTmux("capture-pane", "-p", "-J", "-t", p.target)
+	output, err := p.runTmux("capture-pane", "-p", "-J", "-t", p.target)
 	if err != nil {
 		t.Fatalf("capture tmux pane: %v", err)
 	}
@@ -424,8 +424,9 @@ func assertContainsAll(t *testing.T, screen, description string, values ...strin
 	}
 }
 
-func runTmux(args ...string) (string, error) {
-	command := exec.Command("tmux", args...)
+func (p *tmuxPicker) runTmux(args ...string) (string, error) {
+	command := exec.Command("tmux", append([]string{"-S", p.socket, "-f", "/dev/null"}, args...)...)
+	command.Env = append(os.Environ(), "SHELL=/bin/sh", "ENV=/dev/null", "BASH_ENV=/dev/null", "TMUX=")
 	output, err := command.CombinedOutput()
 	return string(output), err
 }
