@@ -449,7 +449,7 @@ func (r *pickerRuntime) consumeActionRequest() string {
 	if err := os.Rename(path, claimed); err != nil {
 		return ""
 	}
-	defer os.Remove(claimed)
+	defer func() { _ = os.Remove(claimed) }()
 	content, err := os.ReadFile(claimed)
 	if err != nil || len(content) == 0 {
 		return ""
@@ -714,7 +714,7 @@ func postFzfActionOnce(ctx context.Context, socketPath, action string) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	closed := make(chan struct{})
 	defer close(closed)

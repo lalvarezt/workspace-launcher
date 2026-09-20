@@ -107,10 +107,6 @@ func buildCandidates(cfg config) ([]candidate, error) {
 	return renderCandidates(cfg, details), nil
 }
 
-func inspectRepoEntry(cfg config, child childDir, inspect bool) (repoDetails, error) {
-	return inspectRepoEntryWithCache(cfg, child, inspect, nil)
-}
-
 func inspectRepoEntryWithCache(cfg config, child childDir, inspect bool, epochCache *gitEpochCache) (repoDetails, error) {
 	if cfg.recency == recencyGit && child.isDir {
 		detail, err := inspectRepoWithCache(cfg, child, inspect, epochCache)
@@ -351,7 +347,7 @@ func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 	if err != nil {
 		return facts, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	firstBatch := true
 	for {

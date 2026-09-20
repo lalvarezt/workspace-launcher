@@ -138,7 +138,7 @@ func validateLifecycleTarget(cfg config, target string) (string, error) {
 		return "", fmt.Errorf("inspect Git worktree registrations: %w", err)
 	}
 	if len(entries) > 0 {
-		return "", errors.New("Git repositories with linked worktrees cannot be mutated")
+		return "", errors.New("git repositories with linked worktrees cannot be mutated")
 	}
 	return target, nil
 }
@@ -249,11 +249,6 @@ func lifecycleMove(cfg config, target, destination string) (string, error) {
 		return newPath, fmt.Errorf("move succeeded but history update failed: %w", err)
 	}
 	return newPath, nil
-}
-
-func lifecycleDelete(cfg config, target string) error {
-	_, err := lifecycleDeleteWithResult(cfg, target)
-	return err
 }
 
 func lifecycleDeleteWithResult(cfg config, target string) (bool, error) {

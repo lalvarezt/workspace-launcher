@@ -457,13 +457,6 @@ func parseRootList(value string) []string {
 	return roots
 }
 
-func getenvDefault(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
-}
-
 func resolveColumns() int {
 	if _, ok := os.LookupEnv("COLUMNS"); ok {
 		return parsePositiveEnvInt("COLUMNS", 120)
@@ -475,7 +468,7 @@ func resolveColumns() int {
 
 	tty, err := os.Open("/dev/tty")
 	if err == nil {
-		defer tty.Close()
+		defer func() { _ = tty.Close() }()
 		if cols, ttyErr := terminalColumns(int(tty.Fd())); ttyErr == nil && cols > 0 {
 			return cols
 		}

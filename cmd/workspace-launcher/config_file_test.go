@@ -20,7 +20,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	code := m.Run()
-	os.RemoveAll(dir)
+	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
 
@@ -28,15 +28,10 @@ func isolatedConfig(t *testing.T) string {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, key := range []string{"WORKSPACE_LAUNCHER_ROOT", "WORKSPACE_LAUNCHER_JOBS", "WORKSPACE_LAUNCHER_RECENCY", "WORKSPACE_LAUNCHER_SHOW_LANGUAGE", "WORKSPACE_LAUNCHER_SHOW_GIT", "WORKSPACE_LAUNCHER_GIT_DIRTY", "WORKSPACE_LAUNCHER_FZF_STYLE"} {
-		old, exists := os.LookupEnv(key)
-		os.Unsetenv(key)
-		t.Cleanup(func() {
-			if exists {
-				os.Setenv(key, old)
-			} else {
-				os.Unsetenv(key)
-			}
-		})
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
 	}
 	path, err := configFilePath()
 	if err != nil {
@@ -149,7 +144,7 @@ func TestOutputModesIgnoreBrokenConfig(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			_, err := parseConfig(args)
 			var exit exitCodeError
-			if err != nil && !(errors.As(err, &exit) && exit.code == 0) {
+			if err != nil && (!errors.As(err, &exit) || exit.code != 0) {
 				t.Fatal(err)
 			}
 		})

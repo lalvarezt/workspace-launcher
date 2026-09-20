@@ -15,9 +15,10 @@ lint:
     #!/usr/bin/env bash
     set -euo pipefail
     golangci_bin="$(go env GOPATH)/bin/golangci-lint"
+    golangci_version="2.13.2"
     staticcheck_bin="$(go env GOPATH)/bin/staticcheck"
-    if [[ ! -x "$golangci_bin" ]]; then
-      go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+    if [[ ! -x "$golangci_bin" ]] || [[ "$("$golangci_bin" version)" != *"version $golangci_version "* ]]; then
+      go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$golangci_version"
     fi
     if [[ ! -x "$staticcheck_bin" ]]; then
       go install honnef.co/go/tools/cmd/staticcheck@latest

@@ -96,7 +96,7 @@ func parseArgs(args []string) (config, error) {
 }
 
 func printUsage() {
-	fmt.Fprintf(os.Stdout, `Usage: %s [--root DIR] [--count N] [--force]
+	_, _ = fmt.Fprintf(os.Stdout, `Usage: %s [--root DIR] [--count N] [--force]
 
 Create a synthetic workspace tree for performance testing.
 

@@ -25,7 +25,7 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (pickerResult,
 		return pickerResult{}, err
 	}
 	if state.dir != "" {
-		defer os.RemoveAll(state.dir)
+		defer func() { _ = os.RemoveAll(state.dir) }()
 	}
 
 	args := baseFzfArgs(cfg, state)
@@ -97,6 +97,12 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 		}
 	}
 
+	created := false
+	defer func() {
+		if !created {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	state := pickerState{
 		dir:            dir,
 		rootFile:       filepath.Join(dir, "active-root"),
@@ -115,31 +121,25 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 		initialRoot = cfg.roots[0]
 	}
 	if err := os.WriteFile(state.rootFile, []byte(initialRoot), 0o600); err != nil {
-		os.RemoveAll(dir)
 		return pickerState{}, err
 	}
 	if err := os.WriteFile(state.footerFile, []byte(createFooterText(cfg, initialRoot)), 0o600); err != nil {
-		os.RemoveAll(dir)
 		return pickerState{}, err
 	}
 	if err := writeCandidateFile(state.candidatesFile, candidates); err != nil {
-		os.RemoveAll(dir)
 		return pickerState{}, err
 	}
 	if state.refreshFile != "" {
 		if err := os.WriteFile(state.refreshFile, nil, 0o600); err != nil {
-			os.RemoveAll(dir)
 			return pickerState{}, err
 		}
 	}
 	if state.cycleFile != "" {
 		if err := os.WriteFile(state.cycleFile, []byte(buildCycleRootScript(cfg)), 0o700); err != nil {
-			os.RemoveAll(dir)
 			return pickerState{}, err
 		}
 	}
 	if err := os.WriteFile(state.filterFile, []byte(buildFilterCandidatesScript()), 0o700); err != nil {
-		os.RemoveAll(dir)
 		return pickerState{}, err
 	}
 	for name, contents := range map[string][]byte{
@@ -153,15 +153,14 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 		"browse-footer":   []byte(createFooterText(cfg, initialRoot)),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), contents, 0o600); err != nil {
-			os.RemoveAll(dir)
 			return pickerState{}, err
 		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "actions.sh"), []byte(buildActionScript(state)), 0o700); err != nil {
-		os.RemoveAll(dir)
 		return pickerState{}, err
 	}
 
+	created = true
 	return state, nil
 }
 
@@ -288,8 +287,12 @@ func pickRepoHeadless(cfg config, candidates []candidate) (pickerResult, error) 
 }
 
 func writeCandidates(w io.WriteCloser, candidates []candidate) error {
-	defer w.Close()
-	return writeSerializedCandidates(w, candidates)
+	writeErr := writeSerializedCandidates(w, candidates)
+	closeErr := w.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 func writeSerializedCandidates(w io.Writer, candidates []candidate) error {
@@ -313,8 +316,7 @@ func writeCandidateFile(path string, candidates []candidate) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	return writeSerializedCandidates(file, candidates)
+	return writeCandidates(file, candidates)
 }
 
 func isPickerAbort(err error) bool {

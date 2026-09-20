@@ -453,7 +453,7 @@ func lookupPackedRefFile(path, refName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	reader := acquirePackedRefsReader(file)
 	defer releasePackedRefsReader(reader)
@@ -507,7 +507,7 @@ func readCommitEpochFromObjects(objectDir, hash string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	input := acquireZlibInputReader(file)
 	defer releaseZlibInputReader(input)
@@ -650,7 +650,7 @@ func readTrimmedSmallFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	var buf [512]byte
 	n, err := file.Read(buf[:])
@@ -667,23 +667,6 @@ func readTrimmedSmallFile(path string) (string, error) {
 		}
 	}
 	return strings.TrimSpace(string(buf[:n])), nil
-}
-
-func parseCommitterEpoch(line string) (string, error) {
-	line = strings.TrimSpace(line)
-	lastSpace := strings.LastIndexByte(line, ' ')
-	if lastSpace < 0 {
-		return "", errors.New("invalid committer line")
-	}
-	prevSpace := strings.LastIndexByte(line[:lastSpace], ' ')
-	if prevSpace < 0 || prevSpace+1 >= lastSpace {
-		return "", errors.New("invalid committer line")
-	}
-	return line[prevSpace+1 : lastSpace], nil
-}
-
-func gitIsDirty(dir string) (bool, error) {
-	return gitIsDirtyContext(context.Background(), dir)
 }
 
 func readDirtyStatus(ctx context.Context, dir string) (bool, dirtyStatus) {

@@ -102,7 +102,7 @@ func openInEditor(target string) error {
 	if err != nil {
 		return fmt.Errorf("open /dev/tty: %w", err)
 	}
-	defer tty.Close()
+	defer func() { _ = tty.Close() }()
 	shell := os.Getenv("BASH")
 	if shell == "" {
 		shell = "/bin/bash"

@@ -80,7 +80,7 @@ func updateWorkspaceState(update func(workspaceState)) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
@@ -95,7 +95,7 @@ func updateWorkspaceState(update func(workspaceState)) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+	defer func() { _ = unix.Flock(int(lock.Fd()), unix.LOCK_UN) }()
 	state, err := readWorkspaceState(path)
 	if err != nil {
 		return err
@@ -109,8 +109,8 @@ func updateWorkspaceState(update func(workspaceState)) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	defer file.Close()
+	defer func() { _ = os.Remove(file.Name()) }()
+	defer func() { _ = file.Close() }()
 	if _, err := file.Write(data); err != nil {
 		return err
 	}
