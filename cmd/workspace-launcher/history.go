@@ -68,7 +68,7 @@ func loadWorkspaceState() (workspaceState, error) {
 }
 
 // Lock a separate file so atomic replacement does not invalidate the lock.
-func updateWorkspaceState(update func(workspaceState)) error {
+func updateWorkspaceState(update func(workspaceState)) (err error) {
 	path, err := workspaceStatePath()
 	if err != nil {
 		return err
@@ -80,7 +80,12 @@ func updateWorkspaceState(update func(workspaceState)) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.Close() }()
+	// Closing the owned descriptor also releases its flock.
+	defer func() {
+		if closeErr := lock.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close history lock: %w", closeErr))
+		}
+	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
@@ -95,7 +100,6 @@ func updateWorkspaceState(update func(workspaceState)) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	defer func() { _ = unix.Flock(int(lock.Fd()), unix.LOCK_UN) }()
 	state, err := readWorkspaceState(path)
 	if err != nil {
 		return err
@@ -105,22 +109,12 @@ func updateWorkspaceState(update func(workspaceState)) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".history-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	defer func() { _ = file.Close() }()
-	if _, err := file.Write(data); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
+	return replaceFile(path, func(file *os.File) error {
+		if _, err := file.Write(data); err != nil {
+			return err
+		}
+		return file.Sync()
+	})
 }
 
 func recordWorkspaceVisit(path string, opened int64) {

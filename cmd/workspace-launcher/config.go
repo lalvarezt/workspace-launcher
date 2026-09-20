@@ -468,6 +468,7 @@ func resolveColumns() int {
 
 	tty, err := os.Open("/dev/tty")
 	if err == nil {
+		// The descriptor is only used to query terminal dimensions.
 		defer func() { _ = tty.Close() }()
 		if cols, ttyErr := terminalColumns(int(tty.Fd())); ttyErr == nil && cols > 0 {
 			return cols

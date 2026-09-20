@@ -15,7 +15,7 @@ import (
 	"syscall"
 )
 
-func pickRepo(cfg config, fzfPath string, candidates []candidate) (pickerResult, error) {
+func pickRepo(cfg config, fzfPath string, candidates []candidate) (result pickerResult, err error) {
 	if cfg.headlessBench {
 		return pickRepoHeadless(cfg, candidates)
 	}
@@ -25,7 +25,11 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (pickerResult,
 		return pickerResult{}, err
 	}
 	if state.dir != "" {
-		defer func() { _ = os.RemoveAll(state.dir) }()
+		defer func() {
+			if cleanupErr := os.RemoveAll(state.dir); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("remove picker state: %w", cleanupErr))
+			}
+		}()
 	}
 
 	args := baseFzfArgs(cfg, state)
@@ -49,7 +53,19 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (pickerResult,
 	if writeErr == nil && state.listenSocket != "" {
 		runtime = newPickerRuntime(cfg, state, candidates)
 		runtime.Start()
-		defer runtime.Stop()
+		defer func() {
+			if runtimeErr := runtime.Stop(); runtimeErr != nil {
+				if err != nil {
+					err = errors.Join(err, runtimeErr)
+					return
+				}
+				// A failed background update must be visible, but must not discard
+				// a directory the user successfully selected afterward.
+				if _, reportErr := fmt.Fprintf(os.Stderr, "%s: picker update failed: %v\n", appName, runtimeErr); reportErr != nil {
+					err = errors.Join(runtimeErr, reportErr)
+				}
+			}
+		}()
 	}
 	waitErr := cmd.Wait()
 	if isPickerAbort(waitErr) {
@@ -67,7 +83,7 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (pickerResult,
 	if waitErr != nil {
 		return pickerResult{}, waitErr
 	}
-	result := parsePickerResult(stdout.String())
+	result = parsePickerResult(stdout.String())
 	if result == (pickerResult{}) {
 		return pickerResult{}, nil
 	}
@@ -80,7 +96,7 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (pickerResult,
 	return result, nil
 }
 
-func createPickerState(cfg config, candidates []candidate) (pickerState, error) {
+func createPickerState(cfg config, candidates []candidate) (_ pickerState, err error) {
 	// Lifecycle actions need a listen socket and a small set of request files even
 	// when refresh and deferred dirty checks are disabled.
 	dir, err := os.MkdirTemp("", "workspace-launcher-fzf-*")
@@ -90,7 +106,9 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 	// Unix socket addresses have a fixed byte limit, even when TMPDIR accepts
 	// much longer paths. Keep all picker files together in a private directory.
 	if len(filepath.Join(dir, "fzf.sock")) >= len(syscall.RawSockaddrUnix{}.Path) {
-		_ = os.RemoveAll(dir)
+		if err := os.Remove(dir); err != nil {
+			return pickerState{}, fmt.Errorf("remove oversized picker socket directory: %w", err)
+		}
 		dir, err = os.MkdirTemp("/tmp", "workspace-launcher-fzf-*")
 		if err != nil {
 			return pickerState{}, fmt.Errorf("create short picker socket directory: %w", err)
@@ -100,7 +118,9 @@ func createPickerState(cfg config, candidates []candidate) (pickerState, error) 
 	created := false
 	defer func() {
 		if !created {
-			_ = os.RemoveAll(dir)
+			if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("remove incomplete picker state: %w", cleanupErr))
+			}
 		}
 	}()
 	state := pickerState{

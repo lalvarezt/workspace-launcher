@@ -453,6 +453,7 @@ func lookupPackedRefFile(path, refName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Read errors are handled below; this descriptor has no pending writes.
 	defer func() { _ = file.Close() }()
 
 	reader := acquirePackedRefsReader(file)
@@ -507,6 +508,7 @@ func readCommitEpochFromObjects(objectDir, hash string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Read errors are handled below; this descriptor has no pending writes.
 	defer func() { _ = file.Close() }()
 
 	input := acquireZlibInputReader(file)
@@ -650,6 +652,7 @@ func readTrimmedSmallFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Read errors are handled below; this descriptor has no pending writes.
 	defer func() { _ = file.Close() }()
 
 	var buf [512]byte

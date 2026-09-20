@@ -347,6 +347,7 @@ func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 	if err != nil {
 		return facts, err
 	}
+	// This read-only metadata probe has no output to flush on close.
 	defer func() { _ = file.Close() }()
 
 	firstBatch := true

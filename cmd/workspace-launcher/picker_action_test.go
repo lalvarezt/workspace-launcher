@@ -291,7 +291,9 @@ func TestActionMenuOpensBeforeTargetMutationValidation(t *testing.T) {
 		state:      state,
 		actionMode: actionModeBrowse,
 	}
-	runtime.handleActionRequest("menu", make(chan dirtyUpdate), make(chan dirtyBatchDone))
+	if err := runtime.handleActionRequest("menu", make(chan dirtyUpdate), make(chan dirtyBatchDone)); err != nil {
+		t.Fatal(err)
+	}
 
 	if runtime.actionMode != actionModeMenu {
 		t.Fatalf("action mode = %q, want menu", runtime.actionMode)
@@ -326,7 +328,9 @@ func TestActionRequestUsesModeFileAsSourceOfTruth(t *testing.T) {
 		actionMode:   actionModeMenu,
 		actionTarget: "/tmp/example",
 	}
-	runtime.handleActionRequest("rename", make(chan dirtyUpdate), make(chan dirtyBatchDone))
+	if err := runtime.handleActionRequest("rename", make(chan dirtyUpdate), make(chan dirtyBatchDone)); err != nil {
+		t.Fatal(err)
+	}
 	if runtime.actionMode != actionModeRename {
 		t.Fatalf("action mode after rename request = %q, want rename", runtime.actionMode)
 	}
@@ -334,7 +338,9 @@ func TestActionRequestUsesModeFileAsSourceOfTruth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "action-mode"), []byte(actionModeBrowse), 0o600); err != nil {
 		t.Fatalf("write browse action mode: %v", err)
 	}
-	runtime.handleActionRequest("cancel", make(chan dirtyUpdate), make(chan dirtyBatchDone))
+	if err := runtime.handleActionRequest("cancel", make(chan dirtyUpdate), make(chan dirtyBatchDone)); err != nil {
+		t.Fatal(err)
+	}
 	if runtime.actionMode != actionModeBrowse {
 		t.Fatalf("action mode after cancel request = %q, want browse", runtime.actionMode)
 	}
@@ -363,7 +369,9 @@ func TestActionRequestLoadsTargetAfterCoalescedTransitions(t *testing.T) {
 			// Both shell transitions complete before the runtime gets a poll.
 			runtime := &pickerRuntime{state: state, actionTarget: "/stale/selection"}
 			request := runtime.consumeActionRequest()
-			runtime.handleActionRequest(request, make(chan dirtyUpdate), make(chan dirtyBatchDone))
+			if err := runtime.handleActionRequest(request, make(chan dirtyUpdate), make(chan dirtyBatchDone)); err != nil {
+				t.Fatal(err)
+			}
 			if runtime.actionTarget != target {
 				t.Fatalf("selected target = %q, want %q", runtime.actionTarget, target)
 			}

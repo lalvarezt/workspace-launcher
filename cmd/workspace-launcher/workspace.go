@@ -102,6 +102,7 @@ func openInEditor(target string) error {
 	if err != nil {
 		return fmt.Errorf("open /dev/tty: %w", err)
 	}
+	// The editor owns its output and reports failures through cmd.Run below.
 	defer func() { _ = tty.Close() }()
 	shell := os.Getenv("BASH")
 	if shell == "" {

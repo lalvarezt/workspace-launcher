@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPickerStateSupportsLongTemporaryDirectory(t *testing.T) {
@@ -54,7 +55,7 @@ func TestPickerRefreshPreservesRenamedWorkspaceHistory(t *testing.T) {
 	}
 	runtime := pickerRuntime{
 		cfg: cfg, ctx: context.Background(), activeRoot: root,
-		state: pickerState{candidatesFile: filepath.Join(t.TempDir(), "candidates")},
+		state: pickerState{candidatesFile: filepath.Join(t.TempDir(), "candidates"), listenSocket: servePickerActions(t)},
 	}
 	if err := runtime.refreshRoot(activeRootAll, make(chan dirtyUpdate), make(chan dirtyBatchDone)); err != nil {
 		t.Fatal(err)
@@ -91,7 +92,7 @@ func TestPickerPartialRefreshReranksHistoryAcrossRoots(t *testing.T) {
 	}
 	runtime := pickerRuntime{
 		cfg: cfg, candidates: candidates, ctx: context.Background(), activeRoot: roots[0],
-		state: pickerState{candidatesFile: filepath.Join(t.TempDir(), "candidates")},
+		state: pickerState{candidatesFile: filepath.Join(t.TempDir(), "candidates"), listenSocket: servePickerActions(t)},
 	}
 	for _, corruptHistory := range []bool{false, true} {
 		if corruptHistory {
@@ -157,4 +158,82 @@ func (w *candidateTestWriter) Write(data []byte) (int, error) {
 func (w *candidateTestWriter) Close() error {
 	w.closed = true
 	return w.closeErr
+}
+
+func TestLifecycleSubmissionStopsWhenModeCannotBeStored(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, dir := t.TempDir(), t.TempDir()
+	target := filepath.Join(root, "workspace")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "action-mode"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "action-input"), []byte("renamed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := pickerRuntime{
+		cfg: benchmarkConfig(root, 1, recencyMtime), ctx: context.Background(),
+		state:      pickerState{dir: dir, candidatesFile: filepath.Join(dir, "candidates"), footerFile: filepath.Join(dir, "footer")},
+		actionMode: actionModeRename, actionTarget: target,
+	}
+	if err := runtime.submitLifecycleAction(make(chan dirtyUpdate), make(chan dirtyBatchDone)); err == nil {
+		t.Fatal("action-state failure was not returned")
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("workspace changed despite action-state failure: %v", err)
+	}
+}
+
+func TestPickerRuntimeReturnsActionInputFailure(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "workspace")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := benchmarkConfig(root, 1, recencyMtime)
+	state, err := createPickerState(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(state.dir); err != nil {
+			t.Error(err)
+		}
+	})
+	state.listenSocket = servePickerActions(t)
+	for name, value := range map[string]string{
+		"action-mode": actionModeBusy, "action-target": target, "action-request": "submit:rename",
+	} {
+		if err := os.WriteFile(pickerActionPath(state, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(pickerActionPath(state, "action-input")); err != nil {
+		t.Fatal(err)
+	}
+	runtime := newPickerRuntime(cfg, state, nil)
+	runtime.Start()
+	t.Cleanup(func() { runtime.cancel(); <-runtime.done })
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		footer, err := os.ReadFile(pickerActionPath(state, "browse-footer"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(footer), "read action input") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("action failure was not displayed: %s", footer)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := runtime.Stop(); err == nil || !strings.Contains(err.Error(), "read action input") {
+		t.Fatalf("runtime lost action failure: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("workspace changed after input failure: %v", err)
+	}
 }

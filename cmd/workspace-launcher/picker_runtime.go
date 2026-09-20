@@ -47,6 +47,7 @@ type pickerRuntime struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	done         chan struct{}
+	err          error // Written by the loop and read only after done closes.
 	statusCancel context.CancelFunc
 	statusWG     sync.WaitGroup
 
@@ -79,12 +80,19 @@ func (r *pickerRuntime) Start() {
 	go r.loop()
 }
 
-func (r *pickerRuntime) Stop() {
+func (r *pickerRuntime) Stop() error {
 	if r == nil || r.cancel == nil {
-		return
+		return nil
 	}
 	r.cancel()
 	<-r.done
+	return r.err
+}
+
+func (r *pickerRuntime) recordError(err error) {
+	if r.err == nil && err != nil && err != context.Canceled {
+		r.err = err
+	}
 }
 
 func (r *pickerRuntime) loop() {
@@ -117,19 +125,23 @@ func (r *pickerRuntime) loop() {
 				continue
 			}
 			if pendingFlush {
-				_ = r.flushCandidates("Git status ready")
-				pendingFlush = false
+				err := r.flushCandidates("Git status ready")
+				r.recordError(err)
+				pendingFlush = err != nil
 			} else {
-				_ = r.setFooter("Git status ready")
+				r.recordError(r.setFooter("Git status ready"))
 			}
 		case <-flushTicker.C:
 			if pendingFlush {
-				_ = r.flushCandidates()
-				pendingFlush = false
+				err := r.flushCandidates()
+				r.recordError(err)
+				pendingFlush = err != nil
 			}
 		case <-pollTicker.C:
 			if request := r.consumeActionRequest(); request != "" {
-				r.handleActionRequest(request, updates, done)
+				if err := r.handleActionRequest(request, updates, done); err != nil {
+					r.recordError(errors.Join(err, r.restoreLifecycleAction("Action failed: "+err.Error())))
+				}
 			}
 			if !r.modalActive() {
 				root := readActivePickerRoot(r.state.rootFile, r.cfg)
@@ -154,9 +166,9 @@ func (r *pickerRuntime) startDirtyStatus(updates chan<- dirtyUpdate, done chan<-
 
 	if r.cfg.gitDirty && r.cfg.deferGitDirty {
 		if refreshRows && r.markPending(r.activeRoot) {
-			_ = r.flushCandidates()
+			r.recordError(r.flushCandidates())
 		}
-		_ = r.setFooter("Checking git status")
+		r.recordError(r.setFooter("Checking git status"))
 	}
 
 	if !r.cfg.gitDirty || !r.cfg.deferGitDirty {
@@ -354,7 +366,7 @@ func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 }
 
 func (r *pickerRuntime) refreshActiveRoot(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
-	_ = r.refreshActiveRootWithResult(updates, done)
+	r.recordError(r.refreshActiveRootWithResult(updates, done))
 }
 
 func (r *pickerRuntime) refreshActiveRootWithResult(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
@@ -362,7 +374,7 @@ func (r *pickerRuntime) refreshActiveRootWithResult(updates chan<- dirtyUpdate, 
 }
 
 func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
-	_ = r.setFooter("Refreshing workspaces")
+	r.recordError(r.setFooter("Refreshing workspaces"))
 	r.stopDirtyStatus()
 	r.generation++
 
@@ -370,6 +382,8 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 	// Keep the last readable history if a concurrent update is unavailable.
 	if state, err := loadWorkspaceState(); err == nil {
 		r.cfg.state = state
+	} else {
+		r.recordError(fmt.Errorf("reload workspace history: %w", err))
 	}
 	scanCfg := r.cfg
 	if root != activeRootAll {
@@ -377,8 +391,7 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 	}
 	fresh, err := buildCandidates(scanCfg)
 	if err != nil {
-		_ = r.setFooter("Refresh failed")
-		return err
+		return errors.Join(err, r.setFooter("Refresh failed"))
 	}
 
 	r.mu.Lock()
@@ -411,11 +424,12 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 	r.mu.Unlock()
 
 	if err := writeCandidateFileAtomic(r.state.candidatesFile, snapshot); err != nil {
-		_ = r.setFooter("Refresh failed")
-		return err
+		return errors.Join(err, r.setFooter("Refresh failed"))
 	}
 	if !r.modalActive() {
-		_ = r.sendAction(r.reloadAction())
+		if err := r.sendAction(r.reloadAction()); err != nil {
+			return err
+		}
 	}
 
 	r.startDirtyStatus(updates, done, false)
@@ -427,16 +441,28 @@ func (r *pickerRuntime) consumeRefreshRequest() bool {
 		return false
 	}
 	content, err := os.ReadFile(r.state.refreshFile)
-	if err != nil || len(content) == 0 {
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			r.recordError(fmt.Errorf("read refresh request: %w", err))
+		}
 		return false
 	}
-	_ = os.WriteFile(r.state.refreshFile, nil, 0o600)
+	if len(content) == 0 {
+		return false
+	}
+	if err := os.WriteFile(r.state.refreshFile, nil, 0o600); err != nil {
+		r.recordError(fmt.Errorf("acknowledge refresh request: %w", err))
+		return false
+	}
 	return true
 }
 
 func (r *pickerRuntime) modalActive() bool {
 	if mode, err := r.readActionMode(); err == nil {
 		return mode != "" && mode != actionModeBrowse
+	} else if r.state.dir != "" {
+		r.recordError(fmt.Errorf("read action mode: %w", err))
+		return true
 	}
 	return r.actionMode != "" && r.actionMode != actionModeBrowse
 }
@@ -450,23 +476,39 @@ func (r *pickerRuntime) consumeActionRequest() string {
 	// reading it so a later transition cannot be erased by acknowledgement.
 	claimed := path + ".processing"
 	if err := os.Rename(path, claimed); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			r.recordError(fmt.Errorf("claim action request: %w", err))
+		}
 		return ""
 	}
-	defer func() { _ = os.Remove(claimed) }()
+	defer func() {
+		if err := os.Remove(claimed); err != nil && !errors.Is(err, os.ErrNotExist) {
+			r.recordError(fmt.Errorf("remove processed action request: %w", err))
+		}
+	}()
 	content, err := os.ReadFile(claimed)
-	if err != nil || len(content) == 0 {
+	if err != nil {
+		r.recordError(fmt.Errorf("read action request: %w", err))
+		return ""
+	}
+	if len(content) == 0 {
 		return ""
 	}
 	return strings.TrimSpace(string(content))
 }
 
 func (r *pickerRuntime) setActionMode(mode string) error {
-	r.actionMode = mode
 	path := pickerActionPath(r.state, "action-mode")
-	if path == "" {
-		return nil
+	if path != "" {
+		if err := replaceFile(path, func(file *os.File) error {
+			_, err := file.WriteString(mode)
+			return err
+		}); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(path, []byte(mode), 0o600)
+	r.actionMode = mode
+	return nil
 }
 
 func (r *pickerRuntime) readActionMode() (string, error) {
@@ -475,13 +517,6 @@ func (r *pickerRuntime) readActionMode() (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(value), nil
-}
-
-func (r *pickerRuntime) syncActionMode() string {
-	if mode, err := r.readActionMode(); err == nil && mode != "" {
-		r.actionMode = mode
-	}
-	return r.actionMode
 }
 
 func (r *pickerRuntime) actionValue(name string) (string, error) {
@@ -501,11 +536,15 @@ func (r *pickerRuntime) writeActionFooter(footer string) error {
 	return os.WriteFile(path, []byte(footer), 0o600)
 }
 
-func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
-	mode := r.syncActionMode()
+func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
+	mode, err := r.readActionMode()
+	if err != nil {
+		return fmt.Errorf("read action mode: %w", err)
+	}
+	r.actionMode = mode
 	if submittedMode, submitted := strings.CutPrefix(request, "submit:"); submitted {
 		if mode != actionModeBusy {
-			return
+			return nil
 		}
 		switch submittedMode {
 		case actionModeRename, actionModeMove, actionModeDelete:
@@ -513,60 +552,75 @@ func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirty
 			r.actionMode = mode
 			request = "submit"
 		default:
-			return
+			return fmt.Errorf("invalid submitted action: %s", submittedMode)
 		}
 	}
 	if mode == actionModeMenu || mode == actionModeRename || mode == actionModeMove || mode == actionModeDelete {
 		// UI transitions can replace one another between polls. The files hold
 		// the locked selection even when the runtime never observed menu entry.
 		target, err := r.actionValue("action-target")
-		if err != nil || strings.TrimSpace(target) == "" {
-			r.restoreLifecycleAction("Action failed: no workspace selected")
-			return
+		if err != nil {
+			return fmt.Errorf("read action target: %w", err)
+		}
+		if strings.TrimSpace(target) == "" {
+			return errors.New("no workspace selected")
 		}
 		r.actionTarget = target
-		r.actionQuery, _ = r.actionValue("action-query")
+		r.actionQuery, err = r.actionValue("action-query")
+		if err != nil {
+			return fmt.Errorf("read saved query: %w", err)
+		}
 	}
 	switch request {
 	case "menu":
 		if mode != actionModeMenu {
-			return
+			return nil
 		}
 		r.actionMode = actionModeMenu
 	case "rename":
 		if mode != actionModeRename {
-			return
+			return nil
 		}
 		r.actionMode = actionModeRename
 	case "move":
 		if mode != actionModeMove {
-			return
+			return nil
 		}
 		r.actionMode = actionModeMove
 	case "delete":
 		if mode != actionModeDelete {
-			return
+			return nil
 		}
 		r.actionMode = actionModeDelete
 	case "cancel":
 		if mode != actionModeBrowse {
-			return
+			return nil
 		}
 		r.actionMode = actionModeBrowse
 		r.actionTarget = ""
 		r.actionQuery = ""
 	case "submit":
-		r.submitLifecycleAction(updates, done)
+		return r.submitLifecycleAction(updates, done)
 	}
+	return nil
 }
 
-func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
+func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
 	if r.actionMode != actionModeRename && r.actionMode != actionModeMove && r.actionMode != actionModeDelete {
-		return
+		return nil
 	}
 	mode := r.actionMode
-	input, _ := r.actionValue("action-input")
-	_ = r.setActionMode(actionModeBusy)
+	input := ""
+	if mode != actionModeDelete {
+		var err error
+		input, err = r.actionValue("action-input")
+		if err != nil {
+			return fmt.Errorf("read action input: %w", err)
+		}
+	}
+	if err := r.setActionMode(actionModeBusy); err != nil {
+		return fmt.Errorf("store busy action mode: %w", err)
+	}
 
 	var (
 		changed   bool
@@ -589,14 +643,20 @@ func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done c
 	}
 
 	if !changed && mutateErr != nil {
-		_ = r.setActionMode(mode)
+		if err := r.setActionMode(mode); err != nil {
+			return errors.Join(mutateErr, fmt.Errorf("restore action mode: %w", err))
+		}
 		guidance := "Enter retry | Esc cancel"
 		if mode == actionModeDelete {
 			guidance = lifecycleDeleteFooter(r.actionTarget)
 		}
-		_ = r.writeActionFooter("Action failed: " + mutateErr.Error() + " | " + guidance)
-		_ = r.sendAction(r.modalFooterAction())
-		return
+		if err := r.writeActionFooter("Action failed: " + mutateErr.Error() + " | " + guidance); err != nil {
+			return errors.Join(mutateErr, fmt.Errorf("write action error: %w", err))
+		}
+		if err := r.sendAction(r.modalFooterAction()); err != nil {
+			return errors.Join(mutateErr, fmt.Errorf("display action error: %w", err))
+		}
+		return nil
 	}
 	if newPath != "" {
 		r.actionTarget = newPath
@@ -609,19 +669,29 @@ func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done c
 	if err := r.refreshRoot(activeRootAll, updates, done); err != nil {
 		message += " (warning: refresh failed: " + err.Error() + ")"
 	}
-	r.restoreLifecycleAction(message)
+	if err := r.restoreLifecycleAction(message); err != nil {
+		return fmt.Errorf("%s; restore picker: %w", message, err)
+	}
+	return nil
 }
 
-func (r *pickerRuntime) restoreLifecycleAction(message string) {
-	_ = r.setActionMode(actionModeBrowse)
+func (r *pickerRuntime) restoreLifecycleAction(message string) error {
+	if err := r.setActionMode(actionModeBrowse); err != nil {
+		return fmt.Errorf("restore browse mode: %w", err)
+	}
 	footer := createFooterText(r.cfg, r.activeRoot)
 	if message != "" {
 		footer += " | " + message
 	}
-	_ = os.WriteFile(pickerActionPath(r.state, "browse-footer"), []byte(footer), 0o600)
-	_ = r.sendAction(r.restoreAction())
+	if err := os.WriteFile(pickerActionPath(r.state, "browse-footer"), []byte(footer), 0o600); err != nil {
+		return fmt.Errorf("write browse footer: %w", err)
+	}
+	if err := r.sendAction(r.restoreAction()); err != nil {
+		return err
+	}
 	r.actionTarget = ""
 	r.actionQuery = ""
+	return nil
 }
 
 func (r *pickerRuntime) restoreAction() string {
@@ -717,6 +787,8 @@ func postFzfActionOnce(ctx context.Context, socketPath, action string) error {
 	if err != nil {
 		return err
 	}
+	// The response read below determines the action outcome. Closing this
+	// transport afterward has no buffered application data to commit.
 	defer func() { _ = conn.Close() }()
 
 	closed := make(chan struct{})
@@ -759,30 +831,9 @@ func postFzfActionOnce(ctx context.Context, socketPath, action string) error {
 }
 
 func writeCandidateFileAtomic(path string, candidates []candidate) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".candidates-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := file.Name()
-	keep := false
-	defer func() {
-		_ = file.Close()
-		if !keep {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := writeSerializedCandidates(file, candidates); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	keep = true
-	return nil
+	return replaceFile(path, func(file *os.File) error {
+		return writeSerializedCandidates(file, candidates)
+	})
 }
 
 func readActivePickerRoot(path string, cfg config) string {
