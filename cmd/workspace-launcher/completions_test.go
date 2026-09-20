@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCompletionShellSyntax(t *testing.T) {
@@ -106,6 +108,65 @@ func TestZshCompletionRegistration(t *testing.T) {
 	}
 }
 
+func TestZshCompletionRuntime(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "space directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "space file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startup := "autoload -Uz compinit\ncompinit -D\n" + zshCompletion + `
+PS1='__READY__> '
+bindkey -e
+bindkey '^I' complete-word
+capture_completion() {
+    print -r -- "$BUFFER" > "$COMPLETION_RESULT"
+    BUFFER=''
+    zle accept-line
+}
+zle -N capture_completion
+bindkey '^X^O' capture_completion
+`
+	if err := os.WriteFile(filepath.Join(dir, ".zshrc"), []byte(startup), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"workspace-launcher --recency g", "workspace-launcher --recency git"},
+		{"workspace-launcher --fzf-style=mi", "workspace-launcher --fzf-style=minimal"},
+		{"wl --completion f", "wl --completion fish"},
+		{"workspace-launcher-cd --no-l", "workspace-launcher-cd --no-language"},
+		{"workspace-launcher --pin space", `workspace-launcher --pin space\ directory/`},
+		{"workspace-launcher --recency git space", `workspace-launcher --recency git space\ directory/`},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			result := filepath.Join(t.TempDir(), "completed")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, zsh, "-f")
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "ZDOTDIR="+dir, "TERM=dumb", "COMPLETION_INPUT="+tc.input, "COMPLETION_RESULT="+result)
+			cmd.Stdin = strings.NewReader("zmodload zsh/zpty || exit 1\nzpty completion " + shellSingleQuote(zsh) + " -d -i\n" + `
+zpty -r completion reply '*__READY__> '
+zpty -w -n completion "$COMPLETION_INPUT"$'\t\030\017'
+zpty -r completion reply '*__READY__> '
+zpty -d completion
+`)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("zsh completion: %v\n%s", err, output)
+			}
+			data, err := os.ReadFile(result)
+			if err != nil || strings.TrimSpace(string(data)) != tc.want {
+				t.Fatalf("completed input = %q, %v; want %q", data, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestCompletionRunHasNoRuntimeDependencies(t *testing.T) {
 	path := isolatedConfig(t)
 	writeConfigJSON(t, path, `{broken`)
@@ -121,7 +182,7 @@ func TestCompletionRunHasNoRuntimeDependencies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer output.Close()
+			defer func() { _ = output.Close() }()
 			os.Stdout = output
 			os.Args = []string{appName, "--completion", shell}
 			if err := run(); err != nil {
