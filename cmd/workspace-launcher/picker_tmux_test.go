@@ -18,6 +18,7 @@ type tmuxPicker struct {
 	target  string
 	root    string
 	alpha   string
+	tempDir string
 }
 
 func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
@@ -72,8 +73,14 @@ func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 		root:    root,
 		alpha:   filepath.Join(root, "alpha"),
 	}
+	tempDir, err := os.MkdirTemp("/tmp", "wl-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker.tempDir = tempDir
 	t.Cleanup(func() {
 		_, _ = runTmux("kill-session", "-t", picker.session)
+		_ = os.RemoveAll(picker.tempDir)
 	})
 
 	configHome := t.TempDir()
@@ -88,6 +95,7 @@ func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 		"XDG_CONFIG_HOME=" + shellQuote(configHome),
 		"XDG_DATA_HOME=" + shellQuote(dataHome),
 		"XDG_STATE_HOME=" + shellQuote(t.TempDir()),
+		"TMPDIR=" + shellQuote(picker.tempDir),
 		shellQuote(binary),
 		"--fzf-style", "plain",
 		"--no-git", "--no-language", "--no-dirty", "--jobs", "1",
@@ -295,6 +303,45 @@ func TestTmuxDeleteSubmission(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("root after deleting all workspaces: %d entries, %v", len(entries), err)
 	}
+}
+
+func TestTmuxRefreshCompletesWithoutDirtyChecks(t *testing.T) {
+	picker := newTmuxPicker(t)
+	if err := os.Mkdir(filepath.Join(picker.root, "new workspace"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	picker.key(t, "F5")
+	picker.waitFor(t, "refreshed results and completion footer", func(screen string) bool {
+		return browseVisible(screen) && strings.Contains(screen, "new workspace") && !strings.Contains(screen, "Refreshing workspaces")
+	})
+}
+
+func TestTmuxClosingActionsReloadsDeferredRows(t *testing.T) {
+	picker := newTmuxPicker(t)
+	picker.openActionMenu(t)
+	files, err := filepath.Glob(filepath.Join(picker.tempDir, "workspace-launcher-fzf-*", "candidates"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("candidate file: %v, %v", files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(string(data), "\n")
+	fields := strings.Split(rows[0], "\t")
+	if len(fields) < 5 {
+		t.Fatalf("invalid candidate row: %q", rows[0])
+	}
+	// Deferred status flushes update this file while keeping modal rows frozen.
+	fields[4] = strings.Replace(fields[4], "alpha", "updated alpha", 1)
+	rows[0] = strings.Join(fields, "\t")
+	if err := os.WriteFile(files[0], []byte(strings.Join(rows, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	picker.key(t, "Escape")
+	picker.waitFor(t, "deferred rows after closing actions", func(screen string) bool {
+		return browseVisible(screen) && strings.Contains(screen, "updated alpha")
+	})
 }
 
 func (p *tmuxPicker) openActionMenu(t *testing.T) {

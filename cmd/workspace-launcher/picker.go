@@ -432,6 +432,7 @@ func buildActionScript(state pickerState) string {
 	actionFooterFile := state.footerFile
 	browseFooterAction := pickerFooterAction(state)
 	modalFooterAction := pickerModalFooterAction(state)
+	reloadAction := "transform(" + shellSingleQuote(pickerActionPath(state, "actions.sh")) + " reload)"
 	rootAction := "ignore"
 	if state.cycleFile != "" {
 		rootAction = "execute-silent(" + shellSingleQuote(state.cycleFile) + " " + shellSingleQuote(state.rootFile) + " " + shellSingleQuote(pickerActionPath(state, "browse-footer")) + " " + shellSingleQuote(modeFile) + ")+reload(" + shellSingleQuote(state.filterFile) + " " + shellSingleQuote(state.rootFile) + " " + shellSingleQuote(state.candidatesFile) + ")+" + browseFooterAction
@@ -469,7 +470,7 @@ submit_action() {
 	b.WriteString("restore_action() {\n")
 	fmt.Fprintf(&b, "  position=$(cat %s 2>/dev/null || printf '1')\n", shellSingleQuote(positionFile))
 	b.WriteString("  case \"$position\" in ''|*[!0-9]*) position=1;; esac\n")
-	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+enable-search+change-prompt()+%s\"\n", shellSingleQuote(queryFile), browseFooterAction)
+	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+enable-search+change-prompt()+%s+%s\"\n", shellSingleQuote(queryFile), reloadAction, browseFooterAction)
 	b.WriteString("}\n")
 	b.WriteString("menu_action() {\n")
 	fmt.Fprintf(&b, "  position=$(cat %s 2>/dev/null || printf '1')\n", shellSingleQuote(positionFile))
@@ -624,7 +625,7 @@ func buildFilterCandidatesScript() string {
 	b.WriteString("  cat \"$candidates_file\"\n")
 	b.WriteString("  exit 0\n")
 	b.WriteString("fi\n")
-	b.WriteString("awk -F '\\t' -v root=\"$active_root\" 'index($1, root \"/\") == 1 || $1 == root { print }' \"$candidates_file\"\n")
+	b.WriteString("WORKSPACE_LAUNCHER_FILTER_ROOT=\"$active_root\" awk -F '\\t' 'BEGIN { root = ENVIRON[\"WORKSPACE_LAUNCHER_FILTER_ROOT\"] } index($1, root \"/\") == 1 || $1 == root { print }' \"$candidates_file\"\n")
 	return b.String()
 }
 

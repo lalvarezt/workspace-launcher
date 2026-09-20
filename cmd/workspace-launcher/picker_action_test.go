@@ -460,3 +460,23 @@ func TestSubmittedActionLocksSelectionUntilProcessed(t *testing.T) {
 		})
 	}
 }
+
+func TestRootFilterTreatsBackslashesLiterally(t *testing.T) {
+	dir := t.TempDir()
+	script, rootFile, candidates := filepath.Join(dir, "filter.sh"), filepath.Join(dir, "root"), filepath.Join(dir, "candidates")
+	root := `/repos/team\new`
+	if err := os.WriteFile(script, []byte(buildFilterCandidatesScript()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rootFile, []byte(root), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := root + "/workspace\tworkspace\n"
+	if err := os.WriteFile(candidates, []byte(want+"/repos/other/workspace\tother\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command(script, rootFile, candidates).CombinedOutput()
+	if err != nil || string(output) != want {
+		t.Fatalf("filtered rows = %q, %v; want %q", output, err, want)
+	}
+}

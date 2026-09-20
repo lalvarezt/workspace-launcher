@@ -130,7 +130,6 @@ func (r *pickerRuntime) loop() {
 		case <-pollTicker.C:
 			if request := r.consumeActionRequest(); request != "" {
 				r.handleActionRequest(request, updates, done)
-				pendingFlush = false
 			}
 			if !r.modalActive() {
 				root := readActivePickerRoot(r.state.rootFile, r.cfg)
