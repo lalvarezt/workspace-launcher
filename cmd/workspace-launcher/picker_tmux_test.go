@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-var defaultTmuxTestFzf = filepath.Join(os.Getenv("HOME"), ".local", "bin", "fzf")
-
 type tmuxPicker struct {
 	socket  string
 	target  string
@@ -29,13 +27,19 @@ func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 
 	fzfPath := os.Getenv("WORKSPACE_LAUNCHER_TEST_FZF")
 	if fzfPath == "" {
-		fzfPath = defaultTmuxTestFzf
-	}
-	if info, err := os.Stat(fzfPath); err != nil || info.Mode()&0o111 == 0 {
-		if err == nil {
-			err = fmt.Errorf("not executable")
+		var err error
+		fzfPath, err = exec.LookPath("fzf")
+		if err != nil {
+			t.Skipf("fzf is unavailable: %v", err)
 		}
-		t.Skipf("tmux picker tests need executable fzf at %s: %v", fzfPath, err)
+	}
+	fzfPath, err := exec.LookPath(fzfPath)
+	if err != nil {
+		t.Fatalf("invalid WORKSPACE_LAUNCHER_TEST_FZF: %v", err)
+	}
+	fzfPath, err = filepath.Abs(fzfPath)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	root := t.TempDir()

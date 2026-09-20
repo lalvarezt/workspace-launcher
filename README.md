@@ -397,6 +397,33 @@ Generate a large synthetic workspace tree for performance testing:
 go run ./cmd/bench-setup
 ```
 
+## Testing
+
+Run the test suite with the race detector and run both Go linters:
+
+```sh
+go test -race -count=1 ./...
+just lint
+```
+
+The lint recipe installs golangci-lint v2.13.2 when needed and installs
+staticcheck if it is missing.
+
+Run only the interactive picker tests:
+
+```sh
+just test-tmux
+```
+
+These tests require `tmux` and `fzf` on `PATH`. To test a specific fzf binary,
+set `WORKSPACE_LAUNCHER_TEST_FZF` to its path. Missing tools cause the interactive
+tests to skip; an invalid explicit fzf override fails the tests. Each test uses
+a private tmux server with an empty configuration. Delete tests use a temporary
+trash directory.
+
+Shell completion tests run when their corresponding shell is installed. Zsh
+tests exercise real Tab completion through a pseudo-terminal.
+
 ## Notes
 
 - The launcher only scans the direct children of the selected roots.
