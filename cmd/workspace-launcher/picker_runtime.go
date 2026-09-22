@@ -714,7 +714,7 @@ func (r *pickerRuntime) restoreAction() string {
 		n = 1
 	}
 	queryAction := "transform-query(cat " + shellSingleQuote(pickerActionPath(r.state, "action-query")) + ")"
-	return queryAction + fmt.Sprintf("+pos(%d)+enable-search+change-prompt()+", n) + r.reloadAction() + "+" + r.footerAction()
+	return queryAction + fmt.Sprintf("+pos(%d)+enable-search+change-prompt()+change-input-label( Search/New )+change-header()+", n) + r.reloadAction() + "+" + r.footerAction()
 }
 
 func (r *pickerRuntime) setFooter(status string) error {

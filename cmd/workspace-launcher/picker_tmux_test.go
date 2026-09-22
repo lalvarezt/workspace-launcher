@@ -21,6 +21,11 @@ type tmuxPicker struct {
 
 func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 	t.Helper()
+	return newTmuxPickerWithStyle(t, "plain", extraRoots...)
+}
+
+func newTmuxPickerWithStyle(t *testing.T, style string, extraRoots ...string) *tmuxPicker {
+	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skipf("tmux is unavailable: %v", err)
 	}
@@ -101,7 +106,7 @@ func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 		"XDG_STATE_HOME=" + shellQuote(t.TempDir()),
 		"TMPDIR=" + shellQuote(picker.tempDir),
 		shellQuote(binary),
-		"--fzf-style", "plain",
+		"--fzf-style", shellQuote(style),
 		"--no-git", "--no-language", "--no-dirty", "--jobs", "1",
 		shellQuote(root),
 	}, " ")
@@ -151,6 +156,33 @@ func TestTmuxActionMenuToggleAndRename(t *testing.T) {
 	picker.waitFor(t, "Escape from rename to return to the action menu", actionMenuVisible)
 	picker.key(t, "Escape")
 	picker.waitFor(t, "Escape from the action menu to return to browse", browseVisible)
+}
+
+func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
+	for _, style := range []string{"full", "minimal", "plain"} {
+		t.Run(style, func(t *testing.T) {
+			picker := newTmuxPickerWithStyle(t, style)
+			picker.openActionMenu(t)
+			picker.key(t, "Down")
+			picker.waitFor(t, "locked target header", func(screen string) bool {
+				return strings.Contains(screen, "Target: "+picker.alpha)
+			})
+			for _, mode := range []struct{ key, label string }{{"M-r", "Rename"}, {"M-m", "Move"}, {"M-d", "Delete"}} {
+				picker.key(t, mode.key)
+				picker.waitFor(t, mode.label+" label and target", func(screen string) bool {
+					return strings.Contains(screen, "Target: "+picker.alpha) &&
+						(style == "plain" || strings.Contains(screen, " "+mode.label+" ") && !strings.Contains(screen, "Search/New"))
+				})
+				picker.key(t, "Escape")
+				picker.waitFor(t, "action menu", actionMenuVisible)
+			}
+			picker.key(t, "Escape")
+			picker.waitFor(t, "restored browse labels", func(screen string) bool {
+				return browseVisible(screen) && !strings.Contains(screen, "Target:") &&
+					(style == "plain" || strings.Contains(screen, "Search/New"))
+			})
+		})
+	}
 }
 
 func TestTmuxMoveMode(t *testing.T) {
