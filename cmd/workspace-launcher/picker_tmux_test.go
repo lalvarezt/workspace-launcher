@@ -170,7 +170,7 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 			for _, mode := range []struct{ key, label string }{{"M-r", "Rename"}, {"M-m", "Move"}, {"M-d", "Delete"}} {
 				picker.key(t, mode.key)
 				picker.waitFor(t, mode.label+" label and target", func(screen string) bool {
-					return !actionMenuVisible(screen) && strings.Contains(screen, "Target: "+picker.alpha) &&
+					return !actionMenuVisible(screen) && !strings.Contains(screen, "Enter to open") && strings.Contains(screen, "Target: "+picker.alpha) &&
 						(style == "plain" || strings.Contains(screen, " "+mode.label+" ") && !strings.Contains(screen, "Search/New"))
 				})
 				picker.key(t, "Escape")
@@ -179,7 +179,7 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 			picker.key(t, "Escape")
 			picker.waitFor(t, "restored browse labels", func(screen string) bool {
 				return browseVisible(screen) && !strings.Contains(screen, "Target:") &&
-					(style == "plain" || strings.Contains(screen, "Search/New"))
+					(style == "plain" || hasAll(screen, "Search/New", "Enter to open"))
 			})
 		})
 	}
