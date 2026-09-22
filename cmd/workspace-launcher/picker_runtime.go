@@ -553,6 +553,9 @@ func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirty
 		return fmt.Errorf("read action mode: %w", err)
 	}
 	r.actionMode = mode
+	if request == "create" && mode == actionModeBusy {
+		return r.createWorkspace()
+	}
 	if submittedMode, submitted := strings.CutPrefix(request, "submit:"); submitted {
 		if mode != actionModeBusy {
 			return nil
@@ -614,6 +617,32 @@ func (r *pickerRuntime) handleActionRequest(request string, updates chan<- dirty
 		return r.submitLifecycleAction(updates, done)
 	}
 	return nil
+}
+
+func (r *pickerRuntime) createWorkspace() error {
+	name, err := r.actionValue("action-input")
+	if err != nil {
+		return err
+	}
+	root, err := r.actionValue("create-root")
+	if err != nil {
+		return err
+	}
+	target, createErr := createWorkspace(r.cfg, name, root)
+	if createErr != nil {
+		footer := "Create failed: " + createErr.Error() + " | Ctrl-N retry | Esc quit"
+		if err := os.WriteFile(pickerActionPath(r.state, "browse-footer"), []byte(footer), 0o600); err != nil {
+			return err
+		}
+		if err := r.setActionMode(actionModeBrowse); err != nil {
+			return err
+		}
+		return r.sendAction("transform-query(cat " + shellSingleQuote(pickerActionPath(r.state, "action-input")) + ")+" + r.footerAction())
+	}
+	if err := os.WriteFile(pickerActionPath(r.state, "created-path"), []byte(target), 0o600); err != nil {
+		return err
+	}
+	return r.sendAction("accept")
 }
 
 func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {

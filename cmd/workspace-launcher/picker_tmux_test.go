@@ -436,6 +436,64 @@ func TestTmuxRefreshCompletesWithoutDirtyChecks(t *testing.T) {
 	})
 }
 
+func TestTmuxCreateErrorsCanBeCorrected(t *testing.T) {
+	picker := newTmuxPicker(t)
+	picker.key(t, "C-n")
+	picker.waitFor(t, "empty create query stays in picker", func(screen string) bool {
+		return hasAll(screen, "Create failed: empty query", "alpha", "bravo", "charlie")
+	})
+	picker.literal(t, "bad/name")
+	picker.key(t, "Enter")
+	picker.waitFor(t, "invalid name stays editable", func(screen string) bool {
+		return hasAll(screen, "bad/name", "Create failed: new directory name cannot contain")
+	})
+	if err := os.WriteFile(filepath.Join(picker.root, "blocked"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	picker.key(t, "C-u")
+	picker.literal(t, "blocked")
+	picker.key(t, "C-n")
+	picker.waitFor(t, "filesystem error stays editable", func(screen string) bool {
+		return hasAll(screen, "Create failed:", "blocked", "not a directory")
+	})
+	picker.key(t, "C-u")
+	picker.literal(t, "created workspace")
+	picker.key(t, "Enter")
+	target := filepath.Join(picker.root, "created workspace")
+	picker.waitFor(t, "corrected create exits with destination", func(screen string) bool {
+		_, err := os.Stat(target)
+		return err == nil && strings.Contains(screen, target) && !strings.Contains(screen, "Create failed:")
+	})
+	contents, err := os.ReadFile(filepath.Join(picker.root, "blocked"))
+	if err != nil || string(contents) != "keep" {
+		t.Fatalf("creation changed existing file: %q, %v", contents, err)
+	}
+}
+
+func TestTmuxCreateInActiveRoot(t *testing.T) {
+	destination := t.TempDir()
+	picker := newTmuxPicker(t, destination)
+	// All roots -> fixture root -> destination.
+	picker.key(t, "C-r")
+	picker.waitFor(t, "fixture root", func(screen string) bool {
+		return strings.Contains(screen, "alpha") && !strings.Contains(screen, "All roots")
+	})
+	picker.key(t, "C-r")
+	picker.waitFor(t, "empty destination root", func(screen string) bool {
+		return !strings.Contains(screen, "alpha") && strings.Contains(screen, "Ctrl-R switch root")
+	})
+	picker.literal(t, "new workspace")
+	picker.key(t, "C-n")
+	target := filepath.Join(destination, "new workspace")
+	picker.waitFor(t, "created in selected root", func(screen string) bool {
+		_, err := os.Stat(target)
+		return err == nil && strings.Contains(screen, target)
+	})
+	if _, err := os.Stat(filepath.Join(picker.root, "new workspace")); !os.IsNotExist(err) {
+		t.Fatalf("created in wrong root: %v", err)
+	}
+}
+
 func TestTmuxClosingActionsReloadsDeferredRows(t *testing.T) {
 	picker := newTmuxPicker(t)
 	picker.openActionMenu(t)

@@ -68,6 +68,11 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (result picker
 		}()
 	}
 	waitErr := cmd.Wait()
+	if waitErr == nil || isPickerAbort(waitErr) {
+		if created, readErr := os.ReadFile(pickerActionPath(state, "created-path")); readErr == nil && len(created) > 0 {
+			return pickerResult{selection: string(created) + "\t"}, nil
+		}
+	}
 	if isPickerAbort(waitErr) {
 		if writeErr == nil || isClosedPickerPipe(writeErr) {
 			return pickerResult{}, nil
@@ -175,6 +180,7 @@ func createPickerState(cfg config, candidates []candidate) (_ pickerState, err e
 		"action-target":   nil,
 		"action-query":    nil,
 		"action-input":    nil,
+		"created-path":    nil,
 		"action-key":      nil,
 		"action-position": nil,
 		"browse-footer":   []byte(createFooterText(cfg, initialRoot)),
@@ -516,6 +522,10 @@ submit_action() {
 `)
 
 	fmt.Fprintf(&b, "footer_action=%s\n", shellSingleQuote(modalFooterAction))
+	b.WriteString("create_action() {\n")
+	b.WriteString("  write_file \"${FZF_QUERY-}\" \"$input_file\"\n")
+	fmt.Fprintf(&b, "  write_file \"$(cat %s)\" %s\n", shellSingleQuote(state.rootFile), shellSingleQuote(pickerActionPath(state, "create-root")))
+	b.WriteString("  write_file 'Creating workspace...' \"$footer_file\"\n  write_file busy \"$mode_file\"\n  request create\n  printf '%s' \"$footer_action\"\n}\n")
 	b.WriteString("restore_rows() {\n")
 	b.WriteString("  printf '%s' \"disable-search+change-nth($browse_nth)+\"\n")
 	fmt.Fprintf(&b, "  if [ -f \"$rows_file\" ]; then printf '%%s' %s; fi\n", shellSingleQuote("reload-sync(cat "+shellSingleQuote(rowsFile)+")+"))
@@ -627,7 +637,7 @@ submit_action() {
 
 	b.WriteString("  enter)\n")
 	b.WriteString("    case \"$mode\" in\n")
-	b.WriteString("      browse) printf '%s' accept-or-print-query ;;")
+	b.WriteString("      browse) if [ -n \"$target\" ]; then printf '%s' accept; else create_action; fi ;;")
 	b.WriteByte('\n')
 	b.WriteString("      menu) printf '%s' ignore ;;")
 	b.WriteByte('\n')
@@ -648,7 +658,6 @@ submit_action() {
 		key string
 	}{
 		{op: "edit", key: "ctrl-e"},
-		{op: "create", key: "ctrl-n"},
 	} {
 		fmt.Fprintf(&b, "  %s)\n", item.op)
 		b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeBrowse) + " ]; then\n")
@@ -657,6 +666,7 @@ submit_action() {
 		b.WriteString("    else\n      printf '%s' ignore\n    fi\n    ;;")
 		b.WriteByte('\n')
 	}
+	b.WriteString("  create)\n    if [ \"$mode\" = browse ]; then create_action; else printf '%s' ignore; fi\n    ;;\n")
 
 	b.WriteString("  root)\n")
 	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeBrowse) + " ]; then printf '%s' " + shellSingleQuote(rootAction) + "; else printf '%s' ignore; fi\n")
