@@ -220,14 +220,14 @@ func TestTmuxDeleteMode(t *testing.T) {
 
 	picker.key(t, "M-d")
 	picker.waitFor(t, "delete mode", func(screen string) bool {
-		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Alt-D menu")
+		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Esc back")
 	})
 
 	picker.key(t, "M-d")
 	picker.waitFor(t, "Alt-D to return to the action menu", actionMenuVisible)
 	picker.key(t, "M-d")
 	picker.waitFor(t, "Alt-D to re-enter delete mode", func(screen string) bool {
-		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Alt-D menu")
+		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Esc back")
 	})
 	picker.key(t, "Escape")
 	picker.waitFor(t, "Escape from delete to return to the action menu", actionMenuVisible)
@@ -439,7 +439,7 @@ func browseVisible(screen string) bool {
 }
 
 func actionMenuVisible(screen string) bool {
-	return strings.Contains(screen, "Actions: Alt-R rename | Alt-M move | Alt-D delete | Alt-X close")
+	return strings.Contains(screen, "Actions: Alt-R rename | Alt-M move | Alt-D delete | Esc back")
 }
 
 func hasAll(screen string, values ...string) bool {

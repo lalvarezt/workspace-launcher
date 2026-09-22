@@ -35,19 +35,19 @@ func pickerModalFooterAction(state pickerState) string {
 }
 
 func lifecycleActionMenuFooter() string {
-	return "Actions: Alt-R rename | Alt-M move | Alt-D delete | Alt-X close"
+	return "Actions: Alt-R rename | Alt-M move | Alt-D delete | Esc back"
 }
 
 func lifecycleRenameFooter() string {
-	return "Rename: type a new name | Enter apply | Alt-R menu"
+	return "Rename: type a new name | Enter apply | Esc back"
 }
 
 func lifecycleMoveFooter() string {
-	return "Move: type a configured root path | Enter apply | Alt-M menu"
+	return "Move: type a configured root path | Enter apply | Esc back"
 }
 
 func lifecycleDeleteFooter(target string) string {
-	return fmt.Sprintf("Delete %s? Ctrl-Y confirm | Alt-D menu", target)
+	return fmt.Sprintf("Delete %s? Ctrl-Y confirm | Esc back", target)
 }
 
 func lifecycleErrorFooter(message string) string {

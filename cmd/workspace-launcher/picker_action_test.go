@@ -106,7 +106,7 @@ func TestActionMenuTogglesWithAltX(t *testing.T) {
 		}
 	}
 
-	if got := lifecycleActionMenuFooter(); got != "Actions: Alt-R rename | Alt-M move | Alt-D delete | Alt-X close" {
+	if got := lifecycleActionMenuFooter(); got != "Actions: Alt-R rename | Alt-M move | Alt-D delete | Esc back" {
 		t.Fatalf("menu footer = %q", got)
 	}
 }

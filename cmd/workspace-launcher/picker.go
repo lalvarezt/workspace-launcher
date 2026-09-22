@@ -557,7 +557,7 @@ submit_action() {
 	b.WriteString("  begin-delete)\n")
 	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeMenu) + " ]; then\n")
 	fmt.Fprintf(&b, "      locked_target=$(cat %s 2>/dev/null || true)\n", shellSingleQuote(targetFile))
-	fmt.Fprintf(&b, "      write_file \"Delete $locked_target? Ctrl-Y confirm | Alt-D menu\" \"$footer_file\"\n")
+	fmt.Fprintf(&b, "      write_file \"Delete $locked_target? Ctrl-Y confirm | Esc back\" \"$footer_file\"\n")
 	fmt.Fprintf(&b, "      write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeDelete))
 	b.WriteString("      request delete\n      printf '%s' \"change-input-label( Delete )+$footer_action\"\n")
 	b.WriteString("    elif [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then\n")

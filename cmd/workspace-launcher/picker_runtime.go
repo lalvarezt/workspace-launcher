@@ -657,7 +657,7 @@ func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done c
 		if err := r.setActionMode(mode); err != nil {
 			return errors.Join(mutateErr, fmt.Errorf("restore action mode: %w", err))
 		}
-		guidance := "Enter retry | Esc cancel"
+		guidance := "Enter retry | Esc back"
 		if mode == actionModeDelete {
 			guidance = lifecycleDeleteFooter(r.actionTarget)
 		}
