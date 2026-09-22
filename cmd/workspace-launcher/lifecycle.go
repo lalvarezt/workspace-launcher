@@ -46,8 +46,8 @@ func lifecycleMoveFooter() string {
 	return "Move: type to filter roots | Up/Down select | Enter move | Esc back"
 }
 
-func lifecycleDeleteFooter(target string) string {
-	return fmt.Sprintf("Delete %s? Ctrl-Y confirm | Esc back", target)
+func lifecycleDeleteFooter() string {
+	return "Delete selected workspace? Ctrl-Y confirm | Esc back"
 }
 
 func lifecycleErrorFooter(message string) string {

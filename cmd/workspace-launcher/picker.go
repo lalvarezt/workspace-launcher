@@ -504,6 +504,12 @@ request() {
   write_file "$1" "$request_file"
 }
 submit_action() {
+  case "$mode" in
+    rename) status='Renaming workspace...' ;;
+    move) status='Moving workspace...' ;;
+    delete) status='Moving workspace to trash...' ;;
+  esac
+  write_file "$status" "$footer_file"
   write_file busy "$mode_file"
   request "submit:$mode"
 }
@@ -593,8 +599,7 @@ submit_action() {
 
 	b.WriteString("  begin-delete)\n")
 	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeMenu) + " ]; then\n")
-	fmt.Fprintf(&b, "      locked_target=$(cat %s 2>/dev/null || true)\n", shellSingleQuote(targetFile))
-	fmt.Fprintf(&b, "      write_file \"Delete $locked_target? Ctrl-Y confirm | Esc back\" \"$footer_file\"\n")
+	fmt.Fprintf(&b, "      write_file %s \"$footer_file\"\n", shellSingleQuote(lifecycleDeleteFooter()))
 	fmt.Fprintf(&b, "      write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeDelete))
 	b.WriteString("      request delete\n      printf '%s' \"change-input-label( Delete )+change-ghost(Ctrl-Y confirms deletion; Esc goes back)+$footer_action\"\n")
 	b.WriteString("    elif [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then\n")
@@ -604,8 +609,8 @@ submit_action() {
 
 	b.WriteString("  submit)\n")
 	b.WriteString("    case \"$mode\" in\n")
-	b.WriteString("      rename) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%s' ignore ;;\n")
-	b.WriteString("      move) if [ -n \"$target\" ]; then write_file \"$target\" \"$input_file\"; submit_action; fi; printf '%s' ignore ;;\n")
+	b.WriteString("      rename) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%s' \"$footer_action\" ;;\n")
+	b.WriteString("      move) if [ -n \"$target\" ]; then write_file \"$target\" \"$input_file\"; submit_action; fi; printf '%s' \"$footer_action\" ;;\n")
 	b.WriteString("      menu) leave_action ;;")
 	b.WriteByte('\n')
 	b.WriteString("      *) printf '%s' ignore ;;")
@@ -614,8 +619,7 @@ submit_action() {
 	b.WriteByte('\n')
 
 	b.WriteString("  confirm)\n")
-	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then submit_action; fi\n")
-	b.WriteString("    printf '%s' ignore\n    ;;")
+	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeDelete) + " ]; then submit_action; printf '%s' \"$footer_action\"; else printf '%s' ignore; fi\n    ;;")
 	b.WriteByte('\n')
 	b.WriteString("  cancel)\n")
 	b.WriteString("    case \"$mode\" in menu|rename|move|delete) leave_action ;; *) printf '%s' ignore ;; esac\n    ;;")
@@ -627,8 +631,8 @@ submit_action() {
 	b.WriteByte('\n')
 	b.WriteString("      menu) printf '%s' ignore ;;")
 	b.WriteByte('\n')
-	b.WriteString("      rename) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%s' ignore ;;\n")
-	b.WriteString("      move) if [ -n \"$target\" ]; then write_file \"$target\" \"$input_file\"; submit_action; fi; printf '%s' ignore ;;\n")
+	b.WriteString("      rename) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%s' \"$footer_action\" ;;\n")
+	b.WriteString("      move) if [ -n \"$target\" ]; then write_file \"$target\" \"$input_file\"; submit_action; fi; printf '%s' \"$footer_action\" ;;\n")
 	b.WriteString("      *) printf '%s' ignore ;;")
 	b.WriteByte('\n')
 	b.WriteString("    esac\n    ;;")

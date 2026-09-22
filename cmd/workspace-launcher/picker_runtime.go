@@ -659,9 +659,9 @@ func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done c
 		}
 		guidance := "Enter retry | Esc back"
 		if mode == actionModeDelete {
-			guidance = lifecycleDeleteFooter(r.actionTarget)
+			guidance = lifecycleDeleteFooter()
 		}
-		if err := r.writeActionFooter("Action failed: " + mutateErr.Error() + " | " + guidance); err != nil {
+		if err := r.writeActionFooter(guidance + " | Action failed: " + mutateErr.Error()); err != nil {
 			return errors.Join(mutateErr, fmt.Errorf("write action error: %w", err))
 		}
 		if err := r.sendAction(r.modalFooterAction()); err != nil {
@@ -692,7 +692,7 @@ func (r *pickerRuntime) restoreLifecycleAction(message string) error {
 	}
 	footer := createFooterText(r.cfg, r.activeRoot)
 	if message != "" {
-		footer += " | " + message
+		footer = message + " | " + footer
 	}
 	if err := os.WriteFile(pickerActionPath(r.state, "browse-footer"), []byte(footer), 0o600); err != nil {
 		return fmt.Errorf("write browse footer: %w", err)

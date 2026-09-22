@@ -287,7 +287,7 @@ func TestTmuxMoveRetry(t *testing.T) {
 	picker.key(t, "Enter")
 	picker.waitFor(t, "move retry succeeded", func(screen string) bool {
 		_, err := os.Stat(filepath.Join(destination, "alpha"))
-		return browseVisible(screen) && err == nil
+		return browseVisible(screen) && strings.Contains(screen, "Moved workspace") && err == nil
 	})
 	if _, err := os.Stat(filepath.Join(destination, "alpha")); err != nil {
 		t.Fatalf("selected destination was not used: %v", err)
@@ -303,14 +303,14 @@ func TestTmuxDeleteMode(t *testing.T) {
 
 	picker.key(t, "M-d")
 	picker.waitFor(t, "delete mode", func(screen string) bool {
-		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Esc back")
+		return hasAll(screen, "Target: "+picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
 	})
 
 	picker.key(t, "M-d")
 	picker.waitFor(t, "Alt-D to return to the action menu", actionMenuVisible)
 	picker.key(t, "M-d")
 	picker.waitFor(t, "Alt-D to re-enter delete mode", func(screen string) bool {
-		return strings.Contains(screen, "Delete "+picker.alpha+"? Ctrl-Y confirm | Esc back")
+		return hasAll(screen, "Target: "+picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
 	})
 	picker.key(t, "Escape")
 	picker.waitFor(t, "Escape from delete to return to the action menu", actionMenuVisible)
@@ -380,7 +380,7 @@ func TestTmuxMoveSubmission(t *testing.T) {
 
 func TestTmuxDeleteSubmission(t *testing.T) {
 	bin, trash := t.TempDir(), t.TempDir()
-	script := "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = trash ] || exit 2\n/bin/mv -- \"$2\" " + shellQuote(trash) + "\n"
+	script := "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = trash ] || exit 2\nsleep 0.3\n/bin/mv -- \"$2\" " + shellQuote(trash) + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "gio"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -389,13 +389,16 @@ func TestTmuxDeleteSubmission(t *testing.T) {
 	picker.openActionMenu(t)
 	picker.key(t, "M-d")
 	picker.waitFor(t, "delete confirmation", func(screen string) bool {
-		return strings.Contains(screen, "Delete "+picker.alpha+"?")
+		return hasAll(screen, "Target: "+picker.alpha, "Delete selected workspace?")
 	})
 	picker.key(t, "Enter")
 	if _, err := os.Stat(picker.alpha); err != nil {
 		t.Fatalf("Enter deleted workspace without confirmation: %v", err)
 	}
 	picker.key(t, "C-y")
+	picker.waitFor(t, "deletion progress", func(screen string) bool {
+		return strings.Contains(screen, "Moving workspace to trash...")
+	})
 	picker.waitFor(t, "deleted workspace removed from browse results", func(screen string) bool {
 		return browseVisible(screen) && hasAll(screen, "Deleted workspace", "bravo", "charlie") && !strings.Contains(screen, "alpha")
 	})
@@ -406,7 +409,7 @@ func TestTmuxDeleteSubmission(t *testing.T) {
 		picker.openActionMenu(t)
 		picker.key(t, "M-d")
 		picker.waitFor(t, "delete confirmation for "+name, func(screen string) bool {
-			return strings.Contains(screen, "Delete "+filepath.Join(picker.root, name)+"?")
+			return hasAll(screen, "Target: "+filepath.Join(picker.root, name), "Delete selected workspace?")
 		})
 		picker.key(t, "C-y")
 		picker.waitFor(t, name+" removed from browse results", func(screen string) bool {
