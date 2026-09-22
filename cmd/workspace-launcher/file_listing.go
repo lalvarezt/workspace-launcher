@@ -9,9 +9,6 @@ func fileListCommand(configured string, lookPath func(string) (string, error)) s
 	if strings.TrimSpace(configured) != "" {
 		return configured
 	}
-	if _, err := lookPath("loc"); err == nil {
-		return "loc"
-	}
 	if _, err := lookPath("eza"); err == nil {
 		return "eza --long --group-directories-first --color=always"
 	}

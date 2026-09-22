@@ -198,8 +198,8 @@ restores the browsing query and selection.
 Set `file_list_command` in `config.json` to customize this listing, for example
 `"file_list_command": "tree -C"`. The command runs through `sh` in the selected
 workspace; its output appears in the file section. If the setting is absent or
-blank, the launcher uses `loc` when available, otherwise
-`eza --long --group-directories-first --color=always`, otherwise `ls`.
+blank, the launcher uses `eza --long --group-directories-first --color=always`
+when available, otherwise `ls`.
 Command failures appear in the listing; a configured command never falls back
 to another command.
 
