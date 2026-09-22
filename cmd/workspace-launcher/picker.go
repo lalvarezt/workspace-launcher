@@ -510,8 +510,9 @@ func buildActionScript(state pickerState) string {
 	fmt.Fprintf(&b, "footer_file=%s\n", shellSingleQuote(actionFooterFile))
 	fmt.Fprintf(&b, "move_file=%s\n", shellSingleQuote(moveFile))
 	fmt.Fprintf(&b, "restore_target_file=%s\n", shellSingleQuote(pickerActionPath(state, "restore-target")))
-	fmt.Fprintf(&b, "browse_nth=$(cat %s 2>/dev/null || printf '..')\n", shellSingleQuote(pickerActionPath(state, "browse-nth")))
-	fmt.Fprintf(&b, "mode=$(cat %s 2>/dev/null || printf '%s')\n", shellSingleQuote(modeFile), actionModeBrowse)
+	// read assigns the value even when these single-line files have no newline.
+	// Avoid spawning cat for state that every callback needs.
+	b.WriteString("mode=browse\nif [ -f \"$mode_file\" ]; then IFS= read -r mode < \"$mode_file\" || :; fi\n")
 	b.WriteString(`write_file() {
   value=$1
   path=$2
@@ -540,6 +541,7 @@ submit_action() {
 	fmt.Fprintf(&b, "  write_file \"$(cat %s)\" %s\n", shellSingleQuote(state.rootFile), shellSingleQuote(pickerActionPath(state, "create-root")))
 	b.WriteString("  write_file 'Creating workspace...' \"$footer_file\"\n  write_file busy \"$mode_file\"\n  request create\n  printf '%s' \"$footer_action\"\n}\n")
 	b.WriteString("restore_action() {\n")
+	fmt.Fprintf(&b, "  browse_nth='..'\n  if [ -f %s ]; then IFS= read -r browse_nth < %s || :; fi\n", shellSingleQuote(pickerActionPath(state, "browse-nth")), shellSingleQuote(pickerActionPath(state, "browse-nth")))
 	// Change labels before a tracked reload, which can defer prompt redraws.
 	b.WriteString("  printf '%s' \"change-prompt()+change-input-label( Search/New )+change-header()+change-nth($browse_nth)+\"\n")
 	fmt.Fprintf(&b, "  printf '%%s' %s\n", shellSingleQuote("transform-ghost(cat "+shellSingleQuote(pickerActionPath(state, "browse-ghost"))+")+"))
@@ -565,7 +567,10 @@ submit_action() {
 	fmt.Fprintf(&b, "  resize)\n    write_file \"${FZF_COLUMNS-}\" %s\n    ;;\n", shellSingleQuote(pickerActionPath(state, "resize-columns")))
 	b.WriteString("  list-label)\n    case \"$mode\" in\n      browse) printf ' Folders (%s) ' \"${FZF_MATCH_COUNT-0}\" ;;\n      move) printf ' Destinations (%s) | %s ' \"${FZF_MATCH_COUNT-0}\" \"$(cat \"$target_file\")\" ;;\n      *) printf ' %s ' \"$(cat \"$target_file\")\" ;;\n    esac\n    ;;\n")
 	b.WriteString("  result)\n")
-	fmt.Fprintf(&b, "    printf '%%s' %s\n", shellSingleQuote("transform-list-label("+shellSingleQuote(pickerActionPath(state, "actions.sh"))+" list-label)"))
+	// Only browse and move have counts that change with results. Keep arbitrary
+	// workspace paths in transform output, never interpolate them as actions.
+	b.WriteString("    case \"$mode\" in\n      browse)\n        count=${FZF_MATCH_COUNT-0}\n        case \"$count\" in ''|*[!0-9]*) count=0 ;; esac\n        printf 'change-list-label( Folders (%s) )' \"$count\"\n        ;;\n")
+	fmt.Fprintf(&b, "      move) printf '%%s' %s ;;\n      *) printf '%%s' ignore ;;\n    esac\n", shellSingleQuote("transform-list-label("+shellSingleQuote(pickerActionPath(state, "actions.sh"))+" list-label)"))
 	// Only materialize matched rows while restoring a saved selection.
 	fmt.Fprintf(&b, "    if [ -s \"$restore_target_file\" ]; then printf '%%s' %s; fi\n    ;;\n", shellSingleQuote("+transform("+shellSingleQuote(pickerActionPath(state, "actions.sh"))+" restore-selection {*f})"))
 	b.WriteString("  restore-selection)\n")
