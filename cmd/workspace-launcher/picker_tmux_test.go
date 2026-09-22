@@ -132,20 +132,17 @@ func TestTmuxActionMenuToggleAndRename(t *testing.T) {
 
 	picker.openActionMenu(t)
 	picker.key(t, "Enter")
-	picker.waitFor(t, "Enter to leave the action menu unchanged", actionMenuVisible)
-
-	picker.key(t, "M-r")
 	screen := picker.waitFor(t, "rename mode with the current name", func(screen string) bool {
-		return strings.Contains(screen, "Rename: alpha") && hasAll(screen, "alpha", "bravo", "charlie")
+		return hasAll(screen, "Rename: alpha", "Enter a new directory name above.") && !strings.Contains(screen, "bravo")
 	})
-	assertContainsAll(t, screen, "rename reference and full result list", "Rename: alpha", "bravo", "charlie")
+	assertContainsAll(t, screen, "rename instructions and target", "Rename: alpha", picker.alpha)
 
 	picker.key(t, "C-u")
 	picker.literal(t, "renamed")
 	screen = picker.waitFor(t, "rename input to remain editable without filtering", func(screen string) bool {
-		return strings.Contains(screen, "Rename: renamed") && hasAll(screen, "alpha", "bravo", "charlie")
+		return hasAll(screen, "Rename: renamed", "Enter a new directory name above.")
 	})
-	assertContainsAll(t, screen, "unfiltered rename results", "Rename: renamed", "alpha", "bravo", "charlie")
+	assertContainsAll(t, screen, "rename context", "Rename: renamed", picker.alpha)
 
 	picker.key(t, "M-r")
 	picker.waitFor(t, "Alt-R to return to the action menu", actionMenuVisible)
@@ -165,13 +162,13 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 			picker := newTmuxPickerWithStyle(t, style)
 			picker.openActionMenu(t)
 			picker.key(t, "Down")
-			picker.waitFor(t, "locked target header", func(screen string) bool {
-				return strings.Contains(screen, "Target: "+picker.alpha)
+			picker.waitFor(t, "locked target section title", func(screen string) bool {
+				return actionTargetVisible(screen, picker.alpha)
 			})
 			for _, mode := range []struct{ key, label string }{{"M-r", "Rename"}, {"M-m", "Move"}, {"M-d", "Delete"}} {
 				picker.key(t, mode.key)
 				picker.waitFor(t, mode.label+" label and target", func(screen string) bool {
-					return !actionMenuVisible(screen) && !strings.Contains(screen, "Enter to open") && strings.Contains(screen, "Target: "+picker.alpha) &&
+					return !actionMenuVisible(screen) && !strings.Contains(screen, "Enter to open") && actionTargetVisible(screen, picker.alpha) &&
 						(style == "plain" || strings.Contains(screen, " "+mode.label+" ") && !strings.Contains(screen, "Search/New"))
 				})
 				picker.key(t, "Escape")
@@ -184,6 +181,50 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTmuxActionMenuArrowNavigation(t *testing.T) {
+	destination := t.TempDir()
+	picker := newTmuxPickerWithStyle(t, "full", destination)
+	picker.literal(t, "br")
+	picker.waitFor(t, "filtered workspace", func(screen string) bool {
+		return hasAll(screen, "Folders (1)", "bravo")
+	})
+	target := filepath.Join(picker.root, "bravo")
+	picker.openActionMenu(t)
+	picker.waitFor(t, "actions replace workspace rows", func(screen string) bool {
+		return actionMenuVisible(screen) && actionTargetVisible(screen, target) &&
+			!strings.Contains(screen, "Folders") && !strings.Contains(screen, "charlie")
+	})
+	picker.key(t, "Down")
+	picker.key(t, "Enter")
+	picker.waitFor(t, "arrow-selected move", func(screen string) bool {
+		return hasAll(screen, "Destinations (1)", destination, target)
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "return to move menu entry", actionMenuVisible)
+	picker.key(t, "Down")
+	picker.key(t, "Enter")
+	picker.waitFor(t, "arrow-selected delete", func(screen string) bool {
+		return hasAll(screen, target, "Delete selected workspace?", "recoverable trash")
+	})
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("choosing delete removed workspace without confirmation: %v", err)
+	}
+	picker.key(t, "Escape")
+	picker.waitFor(t, "return to delete menu entry", actionMenuVisible)
+	picker.key(t, "Up")
+	picker.key(t, "Up")
+	picker.key(t, "Enter")
+	picker.waitFor(t, "arrow-selected rename keeps original target", func(screen string) bool {
+		return hasAll(screen, target, "Rename: bravo", "Enter a new directory name above.")
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "actions after rename", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "original filtered workspace restored", func(screen string) bool {
+		return browseVisible(screen) && hasAll(screen, "Folders (1)", "bravo") && !strings.Contains(screen, "charlie")
+	})
 }
 
 func TestTmuxMoveMode(t *testing.T) {
@@ -200,7 +241,7 @@ func TestTmuxMoveMode(t *testing.T) {
 
 	picker.key(t, "M-m")
 	picker.waitFor(t, "searchable destination list", func(screen string) bool {
-		return hasAll(screen, "Destinations (1)", destination, "Target: "+filepath.Join(picker.root, "bravo")) && !strings.Contains(screen, "charlie")
+		return hasAll(screen, "Destinations (1)", destination, filepath.Join(picker.root, "bravo")) && !strings.Contains(screen, "charlie")
 	})
 	picker.literal(t, "no matching destination")
 	picker.waitFor(t, "empty destination search", func(screen string) bool {
@@ -214,8 +255,8 @@ func TestTmuxMoveMode(t *testing.T) {
 	})
 
 	picker.key(t, "M-m")
-	picker.waitFor(t, "restored filtered workspace list", func(screen string) bool {
-		return actionMenuVisible(screen) && strings.Contains(screen, "Folders (1)") && !strings.Contains(screen, destination)
+	picker.waitFor(t, "restored action list", func(screen string) bool {
+		return actionMenuVisible(screen) && hasAll(screen, "Rename", "Move", "Delete") && !strings.Contains(screen, destination)
 	})
 	picker.key(t, "M-m")
 	picker.waitFor(t, "move mode re-entry", func(screen string) bool {
@@ -249,7 +290,7 @@ func TestTmuxMoveRestoresSelection(t *testing.T) {
 	picker.key(t, "Down")
 	picker.openActionMenu(t)
 	picker.waitFor(t, "bravo selected", func(screen string) bool {
-		return strings.Contains(screen, "Target: "+filepath.Join(picker.root, "bravo"))
+		return actionTargetVisible(screen, filepath.Join(picker.root, "bravo"))
 	})
 	picker.key(t, "M-m")
 	picker.waitFor(t, "move destinations", func(screen string) bool {
@@ -261,7 +302,7 @@ func TestTmuxMoveRestoresSelection(t *testing.T) {
 	picker.waitFor(t, "returned to browse", browseVisible)
 	picker.openActionMenu(t)
 	picker.waitFor(t, "restored bravo selection", func(screen string) bool {
-		return strings.Contains(screen, "Target: "+filepath.Join(picker.root, "bravo"))
+		return actionTargetVisible(screen, filepath.Join(picker.root, "bravo"))
 	})
 }
 
@@ -304,14 +345,14 @@ func TestTmuxDeleteMode(t *testing.T) {
 
 	picker.key(t, "M-d")
 	picker.waitFor(t, "delete mode", func(screen string) bool {
-		return hasAll(screen, "Target: "+picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
+		return hasAll(screen, picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
 	})
 
 	picker.key(t, "M-d")
 	picker.waitFor(t, "Alt-D to return to the action menu", actionMenuVisible)
 	picker.key(t, "M-d")
 	picker.waitFor(t, "Alt-D to re-enter delete mode", func(screen string) bool {
-		return hasAll(screen, "Target: "+picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
+		return hasAll(screen, picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
 	})
 	picker.key(t, "Escape")
 	picker.waitFor(t, "Escape from delete to return to the action menu", actionMenuVisible)
@@ -365,7 +406,7 @@ func TestTmuxMoveSubmission(t *testing.T) {
 	picker.openActionMenu(t)
 	picker.key(t, "M-m")
 	picker.waitFor(t, "move input", func(screen string) bool {
-		return hasAll(screen, "Move:", destination, "Target: "+picker.alpha)
+		return hasAll(screen, "Move:", destination, picker.alpha)
 	})
 	picker.key(t, "Enter")
 	picker.waitFor(t, "moved workspace in browse results", func(screen string) bool {
@@ -390,7 +431,7 @@ func TestTmuxDeleteSubmission(t *testing.T) {
 	picker.openActionMenu(t)
 	picker.key(t, "M-d")
 	picker.waitFor(t, "delete confirmation", func(screen string) bool {
-		return hasAll(screen, "Target: "+picker.alpha, "Delete selected workspace?")
+		return hasAll(screen, picker.alpha, "Delete selected workspace?")
 	})
 	picker.key(t, "Enter")
 	if _, err := os.Stat(picker.alpha); err != nil {
@@ -410,7 +451,7 @@ func TestTmuxDeleteSubmission(t *testing.T) {
 		picker.openActionMenu(t)
 		picker.key(t, "M-d")
 		picker.waitFor(t, "delete confirmation for "+name, func(screen string) bool {
-			return hasAll(screen, "Target: "+filepath.Join(picker.root, name), "Delete selected workspace?")
+			return hasAll(screen, filepath.Join(picker.root, name), "Delete selected workspace?")
 		})
 		picker.key(t, "C-y")
 		picker.waitFor(t, name+" removed from browse results", func(screen string) bool {
@@ -444,6 +485,9 @@ func TestTmuxCreateErrorsCanBeCorrected(t *testing.T) {
 		return hasAll(screen, "Create failed: empty query", "alpha", "bravo", "charlie")
 	})
 	picker.literal(t, "bad/name")
+	picker.waitFor(t, "invalid name has no workspace matches", func(screen string) bool {
+		return hasAll(screen, "bad/name", "Folders (0)")
+	})
 	picker.key(t, "Enter")
 	picker.waitFor(t, "invalid name stays editable", func(screen string) bool {
 		return hasAll(screen, "bad/name", "Create failed: new directory name cannot contain")
@@ -523,7 +567,7 @@ func TestTmuxResizeReflowsColumns(t *testing.T) {
 	}
 	picker.openActionMenu(t)
 	picker.waitFor(t, "selected workspace survives resizing", func(screen string) bool {
-		return strings.Contains(screen, "Target: "+filepath.Join(picker.root, "bravo"))
+		return actionTargetVisible(screen, filepath.Join(picker.root, "bravo"))
 	})
 }
 
@@ -544,7 +588,7 @@ func TestTmuxResizePreservesAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	picker.waitFor(t, "rename input after resize", func(screen string) bool {
-		return hasAll(screen, "Rename: new name", "Target: "+filepath.Join(picker.root, "bravo"))
+		return hasAll(screen, "Rename: new name", filepath.Join(picker.root, "bravo"))
 	})
 	picker.key(t, "Escape")
 	picker.waitFor(t, "action menu after resize", actionMenuVisible)
@@ -644,7 +688,11 @@ func browseVisible(screen string) bool {
 }
 
 func actionMenuVisible(screen string) bool {
-	return strings.Contains(screen, "Actions: Alt-R rename | Alt-M move | Alt-D delete | Esc back")
+	return hasAll(screen, "Actions: Up/Down select | Enter choose | Esc back", "Rename", "Move", "Delete")
+}
+
+func actionTargetVisible(screen, target string) bool {
+	return strings.Contains(screen, target) && !strings.Contains(screen, "Target:")
 }
 
 func hasAll(screen string, values ...string) bool {

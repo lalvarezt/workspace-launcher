@@ -178,7 +178,7 @@ recording history again. State commands run without fzf or configured scan roots
 
 ## Key Bindings
 
-- `Enter`: select the current match
+- `Enter`: select the current workspace or highlighted action
 - `Ctrl-N`: create a new directory from the current query
 - `Ctrl-E`: open the selected directory in `$VISUAL` or `$EDITOR`
 - `Ctrl-R`: cycle the active create root in multi-root mode
@@ -189,6 +189,11 @@ recording history again. State commands run without fzf or configured scan roots
 - `Alt-D`: open delete confirmation from the action menu; press again to return to the menu
 - `Ctrl-Y`: confirm deletion while the delete prompt is open
 - `Esc`: return from an action prompt to the menu, close the menu, or quit while browsing
+
+The action menu replaces workspace rows with Rename, Move, and Delete. The section
+title shows the selected workspace path. Use the arrow keys and `Enter` to choose
+an action, or use its Alt shortcut. Closing the menu restores the browsing query
+and selection.
 
 Rename accepts a new directory name. Move lists the other configured roots. Type
 to filter destinations, use the arrow keys to select one, and press `Enter` to move.

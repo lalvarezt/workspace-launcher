@@ -735,6 +735,9 @@ func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done c
 }
 
 func (r *pickerRuntime) restoreLifecycleAction(message string) error {
+	if err := os.WriteFile(pickerActionPath(r.state, "restore-target"), []byte(r.actionTarget), 0o600); err != nil {
+		return fmt.Errorf("store restored selection: %w", err)
+	}
 	if err := r.setActionMode(actionModeBrowse); err != nil {
 		return fmt.Errorf("restore browse mode: %w", err)
 	}
@@ -754,8 +757,8 @@ func (r *pickerRuntime) restoreLifecycleAction(message string) error {
 }
 
 func (r *pickerRuntime) restoreAction() string {
-	// Query text is data, never fzf action syntax. Restore the saved position in
-	// the frozen result set before enabling search and reloading tracked rows.
+	// Query text is data, never fzf action syntax. The result handler restores
+	// the target after workspace rows replace the action list.
 	position, _ := r.actionValue("action-position")
 	n, err := strconv.Atoi(position)
 	if err != nil || n < 1 {

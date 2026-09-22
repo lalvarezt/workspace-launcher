@@ -35,7 +35,7 @@ func pickerModalFooterAction(state pickerState) string {
 }
 
 func lifecycleActionMenuFooter() string {
-	return "Actions: Alt-R rename | Alt-M move | Alt-D delete | Esc back"
+	return "Actions: Up/Down select | Enter choose | Esc back"
 }
 
 func lifecycleRenameFooter() string {
