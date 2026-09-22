@@ -214,6 +214,7 @@ func baseFzfArgs(cfg config, state pickerState) []string {
 	actionFile := shellSingleQuote(pickerActionPath(state, "actions.sh"))
 	args = append(args,
 		"--bind=load:transform("+actionFile+" footer)",
+		"--bind=resize:execute-silent("+actionFile+" resize)",
 		"--bind=result:transform("+actionFile+" result)",
 		"--bind=enter:transform("+actionFile+" enter {1})",
 		"--bind=esc:transform("+actionFile+" escape {1})",
@@ -553,6 +554,7 @@ submit_action() {
 	b.WriteString("  request cancel\n  restore_action\n")
 	b.WriteString("}\n")
 	b.WriteString("case \"$op\" in\n")
+	fmt.Fprintf(&b, "  resize)\n    write_file \"${FZF_COLUMNS-}\" %s\n    ;;\n", shellSingleQuote(pickerActionPath(state, "resize-columns")))
 	b.WriteString("  list-label)\n    if [ \"$mode\" = move ]; then label=Destinations; else label=Folders; fi\n    printf ' %s (%s) ' \"$label\" \"${FZF_MATCH_COUNT-0}\"\n    ;;\n")
 	b.WriteString("  result)\n")
 	fmt.Fprintf(&b, "    printf '%%s' %s\n", shellSingleQuote("transform-list-label("+shellSingleQuote(pickerActionPath(state, "actions.sh"))+" list-label)"))

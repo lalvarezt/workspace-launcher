@@ -156,8 +156,27 @@ func (r *pickerRuntime) loop() {
 					pendingFlush = false
 				}
 			}
+			if r.updateColumns() {
+				pendingFlush = true
+			}
 		}
 	}
+}
+
+func (r *pickerRuntime) updateColumns() bool {
+	data, err := os.ReadFile(pickerActionPath(r.state, "resize-columns"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			r.recordError(fmt.Errorf("read picker dimensions: %w", err))
+		}
+		return false
+	}
+	cols, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || cols <= 0 || cols == r.cfg.cols {
+		return false
+	}
+	r.cfg.cols = cols
+	return true
 }
 
 func (r *pickerRuntime) startDirtyStatus(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone, refreshRows bool) {

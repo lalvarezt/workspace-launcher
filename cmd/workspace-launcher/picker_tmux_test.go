@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -491,6 +492,68 @@ func TestTmuxCreateInActiveRoot(t *testing.T) {
 	})
 	if _, err := os.Stat(filepath.Join(picker.root, "new workspace")); !os.IsNotExist(err) {
 		t.Fatalf("created in wrong root: %v", err)
+	}
+}
+
+func TestTmuxResizeReflowsColumns(t *testing.T) {
+	picker := newTmuxPickerWithStyle(t, "full")
+	picker.key(t, "Down")
+	age := regexp.MustCompile(`\d+d\s+\d+h\s+\d+m`)
+	ageColumn := func(screen string) int {
+		for _, line := range strings.Split(screen, "\n") {
+			if strings.Contains(line, "alpha") {
+				if match := age.FindStringIndex(line); match != nil {
+					return displayWidth(line[:match[0]])
+				}
+			}
+		}
+		return -1
+	}
+	initial := ageColumn(picker.capture(t))
+	if initial < 0 {
+		t.Fatal("missing initial age column")
+	}
+	for _, cols := range []int{130, 180, 140} {
+		if _, err := picker.runTmux("resize-window", "-t", picker.target, "-x", fmt.Sprint(cols), "-y", "45"); err != nil {
+			t.Fatal(err)
+		}
+		picker.waitFor(t, fmt.Sprintf("age column reflow at %d columns", cols), func(screen string) bool {
+			return ageColumn(screen) == initial+cols-140 && browseVisible(screen)
+		})
+	}
+	picker.openActionMenu(t)
+	picker.waitFor(t, "selected workspace survives resizing", func(screen string) bool {
+		return strings.Contains(screen, "Target: "+filepath.Join(picker.root, "bravo"))
+	})
+}
+
+func TestTmuxResizePreservesAction(t *testing.T) {
+	picker := newTmuxPickerWithStyle(t, "full", t.TempDir())
+	picker.literal(t, "br")
+	picker.waitFor(t, "filtered workspace", func(screen string) bool {
+		return hasAll(screen, "Folders (1)", "bravo")
+	})
+	picker.openActionMenu(t)
+	picker.key(t, "M-r")
+	picker.waitFor(t, "rename action", func(screen string) bool {
+		return strings.Contains(screen, "Rename: bravo")
+	})
+	picker.key(t, "C-u")
+	picker.literal(t, "new name")
+	if _, err := picker.runTmux("resize-window", "-t", picker.target, "-x", "130", "-y", "45"); err != nil {
+		t.Fatal(err)
+	}
+	picker.waitFor(t, "rename input after resize", func(screen string) bool {
+		return hasAll(screen, "Rename: new name", "Target: "+filepath.Join(picker.root, "bravo"))
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "action menu after resize", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "browse query restored after resize", func(screen string) bool {
+		return browseVisible(screen) && hasAll(screen, "Folders (1)", "bravo") && !strings.Contains(screen, "charlie")
+	})
+	if _, err := os.Stat(filepath.Join(picker.root, "bravo")); err != nil {
+		t.Fatalf("resizing changed workspace: %v", err)
 	}
 }
 
