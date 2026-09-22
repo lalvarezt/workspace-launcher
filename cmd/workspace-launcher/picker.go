@@ -212,6 +212,9 @@ func createPickerState(cfg config, candidates []candidate) (_ pickerState, err e
 
 func baseFzfArgs(cfg config, state pickerState) []string {
 	args := []string{
+		// Internal callbacks use POSIX shell syntax and must not pay for the
+		// user's shell startup on every keypress, result, and label update.
+		"--with-shell=/bin/sh -c",
 		"--scheme=history",
 		"--layout=reverse",
 		"--tabstop=1",

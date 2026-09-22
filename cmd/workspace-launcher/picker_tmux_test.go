@@ -107,6 +107,7 @@ func newTmuxPickerWithListing(t *testing.T, style, configJSON string, extraRoots
 	command := strings.Join([]string{
 		"env",
 		"PATH=" + shellQuote(os.Getenv("PATH")),
+		"SHELL=" + shellQuote(os.Getenv("SHELL")),
 		"FZF_BIN=" + shellQuote(fzfPath),
 		"FZF_DEFAULT_OPTS_FILE=" + shellQuote("/dev/null"),
 		"FZF_DEFAULT_OPTS=''",
@@ -206,6 +207,20 @@ func TestTmuxSlowFileListingCanBeCancelled(t *testing.T) {
 	picker.key(t, "Escape")
 	picker.waitFor(t, "browse while listing is still running", func(screen string) bool {
 		return hasAll(screen, "Folders (3)", "alpha", "bravo", "charlie")
+	})
+}
+
+func TestTmuxPickerDoesNotRunUserShell(t *testing.T) {
+	userShell := filepath.Join(t.TempDir(), "user-shell")
+	if err := os.WriteFile(userShell, []byte("#!/bin/sh\nexit 91\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", userShell)
+	picker := newTmuxPicker(t)
+	picker.openActionMenu(t)
+	picker.key(t, "M-r")
+	picker.waitFor(t, "rename without starting the user's shell", func(screen string) bool {
+		return strings.Contains(screen, "Rename: alpha")
 	})
 }
 
