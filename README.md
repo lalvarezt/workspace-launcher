@@ -178,7 +178,7 @@ recording history again. State commands run without fzf or configured scan roots
 
 ## Key Bindings
 
-- `Enter`: select the current workspace or highlighted action
+- `Enter`: select the current workspace
 - `Ctrl-N`: create a new directory from the current query
 - `Ctrl-E`: open the selected directory in `$VISUAL` or `$EDITOR`
 - `Ctrl-R`: cycle the active create root in multi-root mode
@@ -190,10 +190,18 @@ recording history again. State commands run without fzf or configured scan roots
 - `Ctrl-Y`: confirm deletion while the delete prompt is open
 - `Esc`: return from an action prompt to the menu, close the menu, or quit while browsing
 
-The action menu replaces workspace rows with Rename, Move, and Delete. The section
-title shows the selected workspace path. Use the arrow keys and `Enter` to choose
-an action, or use its Alt shortcut. Closing the menu restores the browsing query
-and selection.
+The action menu shows a read-only listing of the selected workspace's files. The
+section title shows the workspace path. Arrow keys scroll the listing; Alt-R, Alt-M,
+and Alt-D act on the workspace. Enter does nothing in this view. Closing the menu
+restores the browsing query and selection.
+
+Set `file_list_command` in `config.json` to customize this listing, for example
+`"file_list_command": "tree -C"`. The command runs through `sh` in the selected
+workspace; its output appears in the file section. If the setting is absent or
+blank, the launcher uses `loc` when available, otherwise
+`eza --long --group-directories-first --color=always`, otherwise `ls`.
+Command failures appear in the listing; a configured command never falls back
+to another command.
 
 Rename accepts a new directory name. Move lists the other configured roots. Type
 to filter destinations, use the arrow keys to select one, and press `Enter` to move.
@@ -219,7 +227,7 @@ cannot rename the directory, including moves across filesystems.
 
 - `full` (default): current launcher styling, including custom `fzf` chrome, palette, and ANSI-colored rows
 - `minimal`: keeps the custom chrome and ANSI-colored rows, but drops the custom `fzf` color palette
-- `plain`: removes the custom `fzf` chrome and ANSI row colors for a fully plain picker
+- `plain`: removes the custom `fzf` chrome and workspace row colors; file-listing command colors are preserved
 
 Examples:
 

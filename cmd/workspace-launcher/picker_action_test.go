@@ -105,7 +105,7 @@ func TestActionMenuTogglesWithAltX(t *testing.T) {
 		}
 	}
 
-	if got := lifecycleActionMenuFooter(); got != "Actions: Up/Down select | Enter choose | Esc back" {
+	if got := lifecycleActionMenuFooter(); got != "Actions: Alt-R rename | Alt-M move | Alt-D delete | Up/Down scroll files | Esc back" {
 		t.Fatalf("menu footer = %q", got)
 	}
 }

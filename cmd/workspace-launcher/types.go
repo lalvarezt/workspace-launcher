@@ -82,6 +82,7 @@ type config struct {
 	shellBindings   bool
 	initialQuery    string
 	fzfStyle        string
+	fileListCommand string
 	roots           []string
 	rootLabels      map[string]string
 	jobs            int

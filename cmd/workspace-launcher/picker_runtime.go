@@ -766,7 +766,8 @@ func (r *pickerRuntime) restoreAction() string {
 	}
 	queryAction := "transform-query(cat " + shellSingleQuote(pickerActionPath(r.state, "action-query")) + ")"
 	ghostAction := "transform-ghost(cat " + shellSingleQuote(pickerActionPath(r.state, "browse-ghost")) + ")"
-	return "change-prompt()+change-input-label( Search/New )+change-header()+change-nth(" + fzfSearchNth(r.cfg) + ")+" + ghostAction + "+" + queryAction + fmt.Sprintf("+pos(%d)+enable-search+", n) + r.reloadAction() + "+" + r.footerAction()
+	trackingAction := "transform(" + shellSingleQuote(pickerActionPath(r.state, "actions.sh")) + " restore-tracking)"
+	return trackingAction + "+change-prompt()+change-input-label( Search/New )+change-header()+change-nth(" + fzfSearchNth(r.cfg) + ")+" + ghostAction + "+" + queryAction + fmt.Sprintf("+pos(%d)+enable-search+", n) + r.reloadAction() + "+" + r.footerAction()
 }
 
 func (r *pickerRuntime) setFooter(status string) error {

@@ -12,13 +12,14 @@ import (
 )
 
 type fileConfig struct {
-	Roots        *[]string `json:"roots"`
-	Recency      *string   `json:"recency"`
-	FzfStyle     *string   `json:"fzf_style"`
-	ShowLanguage *bool     `json:"show_language"`
-	ShowGit      *bool     `json:"show_git"`
-	GitDirty     *bool     `json:"git_dirty"`
-	Jobs         *int      `json:"jobs"`
+	Roots           *[]string `json:"roots"`
+	Recency         *string   `json:"recency"`
+	FzfStyle        *string   `json:"fzf_style"`
+	FileListCommand *string   `json:"file_list_command"`
+	ShowLanguage    *bool     `json:"show_language"`
+	ShowGit         *bool     `json:"show_git"`
+	GitDirty        *bool     `json:"git_dirty"`
+	Jobs            *int      `json:"jobs"`
 }
 
 func loadConfigFile() (fileConfig, error) {
@@ -72,6 +73,9 @@ func configFilePath() (string, error) {
 }
 
 func applyFileConfig(cfg *config, fileCfg fileConfig, maxJobs int) error {
+	if fileCfg.FileListCommand != nil {
+		cfg.fileListCommand = *fileCfg.FileListCommand
+	}
 	if fileCfg.Roots != nil {
 		for i, root := range *fileCfg.Roots {
 			if strings.TrimSpace(root) == "" {

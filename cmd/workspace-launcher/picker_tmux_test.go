@@ -27,6 +27,11 @@ func newTmuxPicker(t *testing.T, extraRoots ...string) *tmuxPicker {
 
 func newTmuxPickerWithStyle(t *testing.T, style string, extraRoots ...string) *tmuxPicker {
 	t.Helper()
+	return newTmuxPickerWithListing(t, style, `{"file_list_command":"ls"}`, extraRoots...)
+}
+
+func newTmuxPickerWithListing(t *testing.T, style, configJSON string, extraRoots ...string) *tmuxPicker {
+	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skipf("tmux is unavailable: %v", err)
 	}
@@ -94,6 +99,10 @@ func newTmuxPickerWithStyle(t *testing.T, style string, extraRoots ...string) *t
 	}
 
 	configHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(configHome, appName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigJSON(t, filepath.Join(configHome, appName, "config.json"), configJSON)
 	dataHome := t.TempDir()
 	command := strings.Join([]string{
 		"env",
@@ -132,6 +141,8 @@ func TestTmuxActionMenuToggleAndRename(t *testing.T) {
 
 	picker.openActionMenu(t)
 	picker.key(t, "Enter")
+	picker.waitFor(t, "Enter leaves the file tree unchanged", actionMenuVisible)
+	picker.key(t, "M-r")
 	screen := picker.waitFor(t, "rename mode with the current name", func(screen string) bool {
 		return hasAll(screen, "Rename: alpha", "Enter a new directory name above.") && !strings.Contains(screen, "bravo")
 	})
@@ -183,40 +194,65 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 	}
 }
 
-func TestTmuxActionMenuArrowNavigation(t *testing.T) {
+func TestTmuxSlowFileListingCanBeCancelled(t *testing.T) {
+	picker := newTmuxPickerWithListing(t, "full", `{"file_list_command":"sleep 30; echo late output"}`)
+	picker.openActionMenu(t)
+	picker.key(t, "M-r")
+	picker.waitFor(t, "rename while listing is still running", func(screen string) bool {
+		return strings.Contains(screen, "Rename: alpha")
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "return to menu", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "browse while listing is still running", func(screen string) bool {
+		return hasAll(screen, "Folders (3)", "alpha", "bravo", "charlie")
+	})
+}
+
+func TestTmuxActionMenuShowsWorkspaceFiles(t *testing.T) {
 	destination := t.TempDir()
 	picker := newTmuxPickerWithStyle(t, "full", destination)
+	target := filepath.Join(picker.root, "bravo")
+	if err := os.MkdirAll(filepath.Join(target, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"README.md", "src/main.go"} {
+		if err := os.WriteFile(filepath.Join(target, name), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	picker.literal(t, "br")
 	picker.waitFor(t, "filtered workspace", func(screen string) bool {
 		return hasAll(screen, "Folders (1)", "bravo")
 	})
-	target := filepath.Join(picker.root, "bravo")
 	picker.openActionMenu(t)
-	picker.waitFor(t, "actions replace workspace rows", func(screen string) bool {
+	picker.waitFor(t, "file tree replaces workspace rows", func(screen string) bool {
 		return actionMenuVisible(screen) && actionTargetVisible(screen, target) &&
-			!strings.Contains(screen, "Folders") && !strings.Contains(screen, "charlie")
+			hasAll(screen, "src", "README.md") &&
+			!strings.Contains(screen, "Folders") && !strings.Contains(screen, "charlie") && !strings.Contains(screen, "Rename    Alt-R")
 	})
 	picker.key(t, "Down")
 	picker.key(t, "Enter")
-	picker.waitFor(t, "arrow-selected move", func(screen string) bool {
+	picker.waitFor(t, "Enter does not act on a file", actionMenuVisible)
+	picker.key(t, "M-m")
+	picker.waitFor(t, "move shortcut from file tree", func(screen string) bool {
 		return hasAll(screen, "Destinations (1)", destination, target)
 	})
 	picker.key(t, "Escape")
-	picker.waitFor(t, "return to move menu entry", actionMenuVisible)
-	picker.key(t, "Down")
-	picker.key(t, "Enter")
-	picker.waitFor(t, "arrow-selected delete", func(screen string) bool {
+	picker.waitFor(t, "file tree after move", func(screen string) bool {
+		return actionMenuVisible(screen) && hasAll(screen, "src", "README.md")
+	})
+	picker.key(t, "M-d")
+	picker.waitFor(t, "delete shortcut from file tree", func(screen string) bool {
 		return hasAll(screen, target, "Delete selected workspace?", "recoverable trash")
 	})
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("choosing delete removed workspace without confirmation: %v", err)
 	}
 	picker.key(t, "Escape")
-	picker.waitFor(t, "return to delete menu entry", actionMenuVisible)
-	picker.key(t, "Up")
-	picker.key(t, "Up")
-	picker.key(t, "Enter")
-	picker.waitFor(t, "arrow-selected rename keeps original target", func(screen string) bool {
+	picker.waitFor(t, "file tree after delete", actionMenuVisible)
+	picker.key(t, "M-r")
+	picker.waitFor(t, "rename keeps the workspace target", func(screen string) bool {
 		return hasAll(screen, target, "Rename: bravo", "Enter a new directory name above.")
 	})
 	picker.key(t, "Escape")
@@ -255,8 +291,8 @@ func TestTmuxMoveMode(t *testing.T) {
 	})
 
 	picker.key(t, "M-m")
-	picker.waitFor(t, "restored action list", func(screen string) bool {
-		return actionMenuVisible(screen) && hasAll(screen, "Rename", "Move", "Delete") && !strings.Contains(screen, destination)
+	picker.waitFor(t, "restored file tree", func(screen string) bool {
+		return actionMenuVisible(screen) && actionTargetVisible(screen, filepath.Join(picker.root, "bravo")) && !strings.Contains(screen, destination)
 	})
 	picker.key(t, "M-m")
 	picker.waitFor(t, "move mode re-entry", func(screen string) bool {
@@ -688,7 +724,7 @@ func browseVisible(screen string) bool {
 }
 
 func actionMenuVisible(screen string) bool {
-	return hasAll(screen, "Actions: Up/Down select | Enter choose | Esc back", "Rename", "Move", "Delete")
+	return strings.Contains(screen, "Actions: Alt-R rename | Alt-M move | Alt-D delete | Up/Down scroll files | Esc back")
 }
 
 func actionTargetVisible(screen, target string) bool {
