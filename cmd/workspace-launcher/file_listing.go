@@ -10,7 +10,7 @@ func fileListCommand(configured string, lookPath func(string) (string, error)) s
 		return configured
 	}
 	if _, err := lookPath("eza"); err == nil {
-		return "eza --long --group-directories-first --color=always"
+		return "eza --long --group-directories-first --color=always ."
 	}
 	return "ls"
 }

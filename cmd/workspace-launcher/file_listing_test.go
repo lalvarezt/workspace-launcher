@@ -13,11 +13,11 @@ func TestFileListCommand(t *testing.T) {
 		name, configured, available, want string
 	}{
 		{"configured", "printf custom | cat", "loc eza", "printf custom | cat"},
-		{"eza preferred", "", "loc eza", "eza --long --group-directories-first --color=always"},
-		{"eza", "", "eza", "eza --long --group-directories-first --color=always"},
+		{"eza preferred", "", "loc eza", "eza --long --group-directories-first --color=always ."},
+		{"eza", "", "eza", "eza --long --group-directories-first --color=always ."},
 		{"ls", "", "", "ls"},
 		{"loc ignored", "", "loc", "ls"},
-		{"blank", " \t", "eza", "eza --long --group-directories-first --color=always"},
+		{"blank", " \t", "eza", "eza --long --group-directories-first --color=always ."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := fileListCommand(tt.configured, func(name string) (string, error) {
