@@ -170,7 +170,7 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 			for _, mode := range []struct{ key, label string }{{"M-r", "Rename"}, {"M-m", "Move"}, {"M-d", "Delete"}} {
 				picker.key(t, mode.key)
 				picker.waitFor(t, mode.label+" label and target", func(screen string) bool {
-					return strings.Contains(screen, "Target: "+picker.alpha) &&
+					return !actionMenuVisible(screen) && strings.Contains(screen, "Target: "+picker.alpha) &&
 						(style == "plain" || strings.Contains(screen, " "+mode.label+" ") && !strings.Contains(screen, "Search/New"))
 				})
 				picker.key(t, "Escape")
@@ -186,32 +186,115 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 }
 
 func TestTmuxMoveMode(t *testing.T) {
-	picker := newTmuxPicker(t)
+	destination := filepath.Join(t.TempDir(), "destination root")
+	if err := os.Mkdir(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	picker := newTmuxPickerWithStyle(t, "full", destination)
+	picker.literal(t, "br")
+	picker.waitFor(t, "filtered browse results", func(screen string) bool {
+		return strings.Contains(screen, "bravo") && !strings.Contains(screen, "charlie")
+	})
 	picker.openActionMenu(t)
 
 	picker.key(t, "M-m")
-	screen := picker.waitFor(t, "move mode with the current path", func(screen string) bool {
-		return strings.Contains(screen, "Move: "+picker.alpha) && hasAll(screen, "alpha", "bravo", "charlie")
+	picker.waitFor(t, "searchable destination list", func(screen string) bool {
+		return hasAll(screen, "Destinations (1)", destination, "Target: "+filepath.Join(picker.root, "bravo")) && !strings.Contains(screen, "charlie")
 	})
-	assertContainsAll(t, screen, "move reference and full result list", "Move: "+picker.alpha, "bravo", "charlie")
-
+	picker.literal(t, "no matching destination")
+	picker.waitFor(t, "empty destination search", func(screen string) bool {
+		return strings.Contains(screen, "Destinations (0)")
+	})
+	picker.key(t, "Enter")
 	picker.key(t, "C-u")
-	picker.literal(t, "/tmp/destination")
-	screen = picker.waitFor(t, "move input to remain editable without filtering", func(screen string) bool {
-		return strings.Contains(screen, "Move: /tmp/destination") && hasAll(screen, "alpha", "bravo", "charlie")
+	picker.literal(t, "destination")
+	picker.waitFor(t, "destination search after empty Enter", func(screen string) bool {
+		return hasAll(screen, "Destinations (1)", "Move: destination", destination)
 	})
-	assertContainsAll(t, screen, "unfiltered move results", "Move: /tmp/destination", "alpha", "bravo", "charlie")
 
 	picker.key(t, "M-m")
-	picker.waitFor(t, "Alt-M to return to the action menu", actionMenuVisible)
+	picker.waitFor(t, "restored filtered workspace list", func(screen string) bool {
+		return actionMenuVisible(screen) && strings.Contains(screen, "Folders (1)") && !strings.Contains(screen, destination)
+	})
 	picker.key(t, "M-m")
-	picker.waitFor(t, "Alt-M to re-enter move mode", func(screen string) bool {
-		return strings.Contains(screen, "Move: "+picker.alpha)
+	picker.waitFor(t, "move mode re-entry", func(screen string) bool {
+		return hasAll(screen, "Destinations (1)", destination) && !strings.Contains(screen, "Move: destination")
 	})
 	picker.key(t, "Escape")
 	picker.waitFor(t, "Escape from move to return to the action menu", actionMenuVisible)
 	picker.key(t, "Escape")
-	picker.waitFor(t, "Escape from the action menu to return to browse", browseVisible)
+	picker.waitFor(t, "restored browse query", func(screen string) bool {
+		return browseVisible(screen) && hasAll(screen, "Folders (1)", "bravo") && !strings.Contains(screen, "charlie")
+	})
+	if _, err := os.Stat(filepath.Join(picker.root, "bravo")); err != nil {
+		t.Fatalf("cancelled move changed source: %v", err)
+	}
+}
+
+func TestTmuxMoveWithoutDestinations(t *testing.T) {
+	picker := newTmuxPicker(t)
+	picker.openActionMenu(t)
+	picker.key(t, "M-m")
+	picker.waitFor(t, "no available roots", func(screen string) bool {
+		return strings.Contains(screen, "Move: no other configured roots | Esc back")
+	})
+	picker.key(t, "Enter")
+	picker.key(t, "Escape")
+	picker.waitFor(t, "empty move returns to menu", actionMenuVisible)
+}
+
+func TestTmuxMoveRestoresSelection(t *testing.T) {
+	picker := newTmuxPicker(t, t.TempDir())
+	picker.key(t, "Down")
+	picker.openActionMenu(t)
+	picker.waitFor(t, "bravo selected", func(screen string) bool {
+		return strings.Contains(screen, "Target: "+filepath.Join(picker.root, "bravo"))
+	})
+	picker.key(t, "M-m")
+	picker.waitFor(t, "move destinations", func(screen string) bool {
+		return strings.Contains(screen, "Move: type to filter roots")
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "returned to actions", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "returned to browse", browseVisible)
+	picker.openActionMenu(t)
+	picker.waitFor(t, "restored bravo selection", func(screen string) bool {
+		return strings.Contains(screen, "Target: "+filepath.Join(picker.root, "bravo"))
+	})
+}
+
+func TestTmuxMoveRetry(t *testing.T) {
+	conflict := t.TempDir()
+	destination := filepath.Join(t.TempDir(), "team's + (projects)")
+	if err := os.Mkdir(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conflict, "alpha"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	picker := newTmuxPicker(t, conflict, destination)
+	picker.openActionMenu(t)
+	picker.key(t, "M-m")
+	picker.waitFor(t, "destination choices", func(screen string) bool {
+		return hasAll(screen, "Move:", conflict, destination)
+	})
+	picker.key(t, "Enter")
+	picker.waitFor(t, "move collision", func(screen string) bool {
+		return strings.Contains(screen, "already exists")
+	})
+	picker.key(t, "Down")
+	picker.key(t, "Enter")
+	picker.waitFor(t, "move retry succeeded", func(screen string) bool {
+		_, err := os.Stat(filepath.Join(destination, "alpha"))
+		return browseVisible(screen) && err == nil
+	})
+	if _, err := os.Stat(filepath.Join(destination, "alpha")); err != nil {
+		t.Fatalf("selected destination was not used: %v", err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(conflict, "alpha")); err != nil || string(contents) != "keep" {
+		t.Fatalf("move changed conflicting file: %q, %v", contents, err)
+	}
 }
 
 func TestTmuxDeleteMode(t *testing.T) {
@@ -281,10 +364,8 @@ func TestTmuxMoveSubmission(t *testing.T) {
 	picker.openActionMenu(t)
 	picker.key(t, "M-m")
 	picker.waitFor(t, "move input", func(screen string) bool {
-		return strings.Contains(screen, "Move: "+picker.alpha)
+		return hasAll(screen, "Move:", destination, "Target: "+picker.alpha)
 	})
-	picker.key(t, "C-u")
-	picker.literal(t, destination)
 	picker.key(t, "Enter")
 	picker.waitFor(t, "moved workspace in browse results", func(screen string) bool {
 		return browseVisible(screen) && hasAll(screen, "Moved workspace", "alpha", "bravo", "charlie")

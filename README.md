@@ -190,9 +190,11 @@ recording history again. State commands run without fzf or configured scan roots
 - `Ctrl-Y`: confirm deletion while the delete prompt is open
 - `Esc`: return from an action prompt to the menu, close the menu, or quit while browsing
 
-Rename accepts a new directory name. Move accepts a configured root path. Press
-`Enter` to apply either action. Successful actions refresh the picker and preserve
-the browsing query. Rename and move transfer pins and visit history to the new path.
+Rename accepts a new directory name. Move lists the other configured roots. Type
+to filter destinations, use the arrow keys to select one, and press `Enter` to move.
+Press `Esc` to return to the action menu without moving. Successful actions refresh
+the picker and preserve the browsing query. Rename and move transfer pins and visit
+history to the new path.
 
 Delete moves the workspace to recoverable trash and removes its pins and visit
 history. It uses the first available command: `gio trash`, `trash-put`, or `trash`.

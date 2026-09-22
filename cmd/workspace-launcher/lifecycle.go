@@ -43,7 +43,7 @@ func lifecycleRenameFooter() string {
 }
 
 func lifecycleMoveFooter() string {
-	return "Move: type a configured root path | Enter apply | Esc back"
+	return "Move: type to filter roots | Up/Down select | Enter move | Esc back"
 }
 
 func lifecycleDeleteFooter(target string) string {

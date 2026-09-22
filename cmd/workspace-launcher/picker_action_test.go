@@ -95,7 +95,6 @@ func TestActionMenuTogglesWithAltX(t *testing.T) {
 		prompt string
 	}{
 		{op: "begin-rename", prompt: "Rename: "},
-		{op: "begin-move", prompt: "Move: "},
 	} {
 		if err := os.WriteFile(pickerActionPath(state, "action-mode"), []byte(actionModeMenu), 0o600); err != nil {
 			t.Fatalf("reset action mode for %s: %v", item.op, err)
@@ -179,14 +178,14 @@ func TestActionModesCanBeReentered(t *testing.T) {
 		input string
 	}{
 		{begin: "begin-rename", mode: actionModeRename, input: "example"},
-		{begin: "begin-move", mode: actionModeMove, input: "/tmp/example"},
+		{begin: "begin-move", mode: actionModeMove},
 		{begin: "begin-delete", mode: actionModeDelete},
 	} {
 		if got := runAction("menu"); !strings.Contains(got, "disable-search") {
 			t.Fatalf("%s menu entry = %q, want search disabled", item.begin, got)
 		}
 		assertMode(actionModeMenu)
-		if got := runAction(item.begin); item.mode != actionModeDelete {
+		if got := runAction(item.begin); item.mode == actionModeRename {
 			if !strings.Contains(got, "disable-search+transform-query(cat '") {
 				t.Fatalf("%s action = %q, want editable non-filtering reference", item.begin, got)
 			}
@@ -207,6 +206,10 @@ func TestActionModesCanBeReentered(t *testing.T) {
 		if item.mode == actionModeDelete {
 			if !strings.Contains(got, "transform-footer") {
 				t.Fatalf("%s re-entry = %q, want delete footer", item.begin, got)
+			}
+		} else if item.mode == actionModeMove {
+			if !strings.Contains(got, "enable-search") || !strings.Contains(got, "reload-sync(") {
+				t.Fatalf("move re-entry = %q, want searchable destinations", got)
 			}
 		} else if !strings.Contains(got, "disable-search+transform-query(cat '") {
 			t.Fatalf("%s re-entry = %q, want editable non-filtering reference", item.begin, got)

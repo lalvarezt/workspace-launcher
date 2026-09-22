@@ -149,6 +149,13 @@ func createPickerState(cfg config, candidates []candidate) (_ pickerState, err e
 	if err := writeCandidateFile(state.candidatesFile, candidates); err != nil {
 		return pickerState{}, err
 	}
+	destinations := make([]candidate, 0, len(cfg.roots))
+	for _, root := range cfg.roots {
+		destinations = append(destinations, candidate{path: root, display: pickerRootLabel(cfg, root) + "  " + root})
+	}
+	if err := writeCandidateFile(pickerActionPath(state, "move-roots"), destinations); err != nil {
+		return pickerState{}, err
+	}
 	if state.refreshFile != "" {
 		if err := os.WriteFile(state.refreshFile, nil, 0o600); err != nil {
 			return pickerState{}, err
@@ -171,6 +178,7 @@ func createPickerState(cfg config, candidates []candidate) (_ pickerState, err e
 		"action-key":      nil,
 		"action-position": nil,
 		"browse-footer":   []byte(createFooterText(cfg, initialRoot)),
+		"browse-nth":      []byte(fzfSearchNth(cfg)),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), contents, 0o600); err != nil {
 			return pickerState{}, err
@@ -199,11 +207,12 @@ func baseFzfArgs(cfg config, state pickerState) []string {
 	actionFile := shellSingleQuote(pickerActionPath(state, "actions.sh"))
 	args = append(args,
 		"--bind=load:transform("+actionFile+" footer)",
+		"--bind=result:transform("+actionFile+" result)",
 		"--bind=enter:transform("+actionFile+" enter {1})",
 		"--bind=esc:transform("+actionFile+" escape {1})",
 		"--bind=ctrl-e:transform("+actionFile+" edit {1})",
 		"--bind=ctrl-n:transform("+actionFile+" create {1})",
-		"--bind=alt-x:transform("+actionFile+" menu {1})",
+		"--bind=alt-x:transform("+actionFile+" menu {1} {*f})",
 		"--bind=alt-r:transform("+actionFile+" begin-rename {1})",
 		"--bind=alt-m:transform("+actionFile+" begin-move {1})",
 		"--bind=alt-d:transform("+actionFile+" begin-delete {1})",
@@ -251,7 +260,6 @@ func fzfStyleArgs(cfg config, state pickerState) []string {
 			"--list-label= Folders ",
 			"--footer=" + footerText,
 			"--footer-border=line",
-			"--bind=result:transform-list-label:printf \" Folders (%s) \" \"$FZF_MATCH_COUNT\"",
 		}
 	case fzfStyleMinimal:
 		return []string{
@@ -265,7 +273,6 @@ func fzfStyleArgs(cfg config, state pickerState) []string {
 			"--list-label= Folders ",
 			"--footer=" + footerText,
 			"--footer-border=line",
-			"--bind=result:transform-list-label:printf \" Folders (%s) \" \"$FZF_MATCH_COUNT\"",
 		}
 	case fzfStylePlain:
 		return nil
@@ -449,6 +456,8 @@ func buildActionScript(state pickerState) string {
 	inputFile := pickerActionPath(state, "action-input")
 	keyFile := pickerActionPath(state, "action-key")
 	positionFile := pickerActionPath(state, "action-position")
+	rowsFile := pickerActionPath(state, "action-rows")
+	moveFile := pickerActionPath(state, "move-candidates")
 	actionFooterFile := state.footerFile
 	browseFooterAction := pickerFooterAction(state)
 	modalFooterAction := pickerModalFooterAction(state)
@@ -470,6 +479,10 @@ func buildActionScript(state pickerState) string {
 	fmt.Fprintf(&b, "input_file=%s\n", shellSingleQuote(inputFile))
 	fmt.Fprintf(&b, "key_file=%s\n", shellSingleQuote(keyFile))
 	fmt.Fprintf(&b, "footer_file=%s\n", shellSingleQuote(actionFooterFile))
+	fmt.Fprintf(&b, "rows_file=%s\n", shellSingleQuote(rowsFile))
+	fmt.Fprintf(&b, "move_file=%s\n", shellSingleQuote(moveFile))
+	fmt.Fprintf(&b, "restore_target_file=%s\n", shellSingleQuote(pickerActionPath(state, "restore-target")))
+	fmt.Fprintf(&b, "browse_nth=$(cat %s 2>/dev/null || printf '..')\n", shellSingleQuote(pickerActionPath(state, "browse-nth")))
 	fmt.Fprintf(&b, "mode=$(cat %s 2>/dev/null || printf '%s')\n", shellSingleQuote(modeFile), actionModeBrowse)
 	b.WriteString(`write_file() {
   value=$1
@@ -488,24 +501,41 @@ submit_action() {
 `)
 
 	fmt.Fprintf(&b, "footer_action=%s\n", shellSingleQuote(modalFooterAction))
+	b.WriteString("restore_rows() {\n")
+	b.WriteString("  printf '%s' \"disable-search+change-nth($browse_nth)+\"\n")
+	fmt.Fprintf(&b, "  if [ -f \"$rows_file\" ]; then printf '%%s' %s; fi\n", shellSingleQuote("reload-sync(cat "+shellSingleQuote(rowsFile)+")+"))
+	b.WriteString("}\n")
 	b.WriteString("restore_action() {\n")
+	// Change labels before a tracked reload, which can defer prompt redraws.
+	b.WriteString("  printf '%s' \"change-prompt()+change-input-label( Search/New )+change-header()+change-nth($browse_nth)+\"\n")
 	fmt.Fprintf(&b, "  position=$(cat %s 2>/dev/null || printf '1')\n", shellSingleQuote(positionFile))
 	b.WriteString("  case \"$position\" in ''|*[!0-9]*) position=1;; esac\n")
-	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+enable-search+change-prompt()+change-input-label( Search/New )+change-header()+%s+%s\"\n", shellSingleQuote(queryFile), reloadAction, browseFooterAction)
+	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+enable-search+%s+%s\"\n", shellSingleQuote(queryFile), reloadAction, browseFooterAction)
 	b.WriteString("}\n")
 	b.WriteString("menu_action() {\n")
+	b.WriteString("  if [ \"$mode\" = move ]; then write_file \"$(cat \"$target_file\")\" \"$restore_target_file\"; fi\n")
+	b.WriteString("  printf '%s' 'change-prompt()+change-input-label( Actions )+'\n  if [ \"$mode\" = move ]; then restore_rows; fi\n")
 	fmt.Fprintf(&b, "  position=$(cat %s 2>/dev/null || printf '1')\n", shellSingleQuote(positionFile))
 	b.WriteString("  case \"$position\" in ''|*[!0-9]*) position=1;; esac\n")
 	fmt.Fprintf(&b, "  write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeMenu))
 	fmt.Fprintf(&b, "  write_file %s \"$footer_file\"\n", shellSingleQuote(lifecycleActionMenuFooter()))
 	b.WriteString("  request menu\n")
-	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+disable-search+change-prompt()+change-input-label( Actions )+%s\"\n", shellSingleQuote(queryFile), modalFooterAction)
+	fmt.Fprintf(&b, "  printf '%%s' \"transform-query(cat %s)+pos($position)+disable-search+%s\"\n", shellSingleQuote(queryFile), modalFooterAction)
 	b.WriteString("}\n")
 	b.WriteString("leave_action() {\n")
 	fmt.Fprintf(&b, "  write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeBrowse))
 	b.WriteString("  request cancel\n  restore_action\n")
 	b.WriteString("}\n")
 	b.WriteString("case \"$op\" in\n")
+	b.WriteString("  list-label)\n    if [ \"$mode\" = move ]; then label=Destinations; else label=Folders; fi\n    printf ' %s (%s) ' \"$label\" \"${FZF_MATCH_COUNT-0}\"\n    ;;\n")
+	b.WriteString("  result)\n")
+	fmt.Fprintf(&b, "    printf '%%s' %s\n", shellSingleQuote("transform-list-label("+shellSingleQuote(pickerActionPath(state, "actions.sh"))+" list-label)"))
+	// Only materialize matched rows while restoring a move's locked selection.
+	fmt.Fprintf(&b, "    if [ -s \"$restore_target_file\" ]; then printf '%%s' %s; fi\n    ;;\n", shellSingleQuote("+transform("+shellSingleQuote(pickerActionPath(state, "actions.sh"))+" restore-selection {*f})"))
+	b.WriteString("  restore-selection)\n")
+	b.WriteString("    if [ -s \"$restore_target_file\" ] && [ -n \"$target\" ] && { [ \"$mode\" = menu ] || [ \"$mode\" = browse ]; }; then\n")
+	b.WriteString("      position=$(WORKSPACE_LAUNCHER_RESTORE_TARGET=\"$(cat \"$restore_target_file\")\" awk -F '\\t' '$1 == ENVIRON[\"WORKSPACE_LAUNCHER_RESTORE_TARGET\"] { print NR; exit }' \"$target\")\n")
+	b.WriteString("      if [ -n \"$position\" ]; then write_file '' \"$restore_target_file\"; printf 'pos(%s)' \"$position\"; fi\n    fi\n    ;;\n")
 	b.WriteString("  footer)\n")
 	fmt.Fprintf(&b, "    if [ \"$mode\" = browse ]; then printf '%%s' %s; else printf '%%s' %s; fi\n    ;;\n", shellSingleQuote(browseFooterAction), shellSingleQuote(modalFooterAction))
 	b.WriteString("  reload)\n")
@@ -516,6 +546,8 @@ submit_action() {
 	b.WriteString("      browse)\n")
 	b.WriteString("        if [ -z \"$target\" ]; then write_file " + shellSingleQuote(lifecycleErrorFooter("No directory selected")) + " \"$footer_file\"; printf '%s' \"$footer_action\"; exit 0; fi\n")
 	b.WriteString("        write_file \"$target\" \"$target_file\"\n")
+	b.WriteString("        write_file '' \"$restore_target_file\"\n")
+	b.WriteString("        if [ -n \"${3-}\" ]; then cp \"$3\" \"$rows_file\"; fi\n")
 	b.WriteString("        write_file \"${FZF_QUERY-}\" \"$query_file\"\n")
 	fmt.Fprintf(&b, "        write_file \"${FZF_POS-1}\" %s\n", shellSingleQuote(pickerActionPath(state, "action-position")))
 	fmt.Fprintf(&b, "        write_file %s \"$mode_file\"\n", shellSingleQuote(actionModeMenu))
@@ -527,32 +559,27 @@ submit_action() {
 	b.WriteString("    esac\n    ;;")
 	b.WriteByte('\n')
 
-	for _, item := range []struct {
-		op      string
-		mode    string
-		footer  string
-		prompt  string
-		request string
-	}{
-		{op: "begin-rename", mode: actionModeRename, footer: lifecycleRenameFooter(), prompt: "Rename: ", request: "rename"},
-		{op: "begin-move", mode: actionModeMove, footer: lifecycleMoveFooter(), prompt: "Move: ", request: "move"},
-	} {
-		fmt.Fprintf(&b, "  %s)\n", item.op)
-		b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeMenu) + " ]; then\n")
-		fmt.Fprintf(&b, "      write_file %s \"$mode_file\"\n", shellSingleQuote(item.mode))
-		fmt.Fprintf(&b, "      write_file %s \"$footer_file\"\n", shellSingleQuote(item.footer))
-		fmt.Fprintf(&b, "      current_value=$(cat %s 2>/dev/null || true)\n", shellSingleQuote(targetFile))
-		if item.op == "begin-rename" {
-			b.WriteString("      current_value=${current_value##*/}\n")
-		}
-		fmt.Fprintf(&b, "      write_file \"$current_value\" %s\n", shellSingleQuote(inputFile))
-		fmt.Fprintf(&b, "      request %s\n", item.request)
-		fmt.Fprintf(&b, "      printf '%%s' \"disable-search+transform-query(cat %s)+change-prompt(%s)+change-input-label( %s )+$footer_action\"\n", shellSingleQuote(inputFile), item.prompt, strings.TrimSuffix(item.prompt, ": "))
-		fmt.Fprintf(&b, "    elif [ \"$mode\" = %s ]; then\n", shellSingleQuote(item.mode))
-		b.WriteString("      menu_action\n")
-		b.WriteString("    else\n      printf '%s' ignore\n    fi\n    ;;")
-		b.WriteByte('\n')
-	}
+	b.WriteString("  begin-rename)\n    if [ \"$mode\" = menu ]; then\n")
+	b.WriteString("      write_file rename \"$mode_file\"\n")
+	fmt.Fprintf(&b, "      write_file %s \"$footer_file\"\n", shellSingleQuote(lifecycleRenameFooter()))
+	fmt.Fprintf(&b, "      current_value=$(cat %s 2>/dev/null || true)\n", shellSingleQuote(targetFile))
+	b.WriteString("      current_value=${current_value##*/}\n")
+	fmt.Fprintf(&b, "      write_file \"$current_value\" %s\n", shellSingleQuote(inputFile))
+	b.WriteString("      request rename\n")
+	fmt.Fprintf(&b, "      printf '%%s' \"disable-search+transform-query(cat %s)+change-prompt(Rename: )+change-input-label( Rename )+$footer_action\"\n", shellSingleQuote(inputFile))
+	b.WriteString("    elif [ \"$mode\" = rename ]; then menu_action; else printf '%s' ignore; fi\n    ;;\n")
+
+	b.WriteString("  begin-move)\n")
+	b.WriteString("    if [ \"$mode\" = menu ]; then\n")
+	fmt.Fprintf(&b, "      locked_target=$(cat %s)\n", shellSingleQuote(targetFile))
+	fmt.Fprintf(&b, "      if [ -f %s ]; then\n", shellSingleQuote(pickerActionPath(state, "move-roots")))
+	fmt.Fprintf(&b, "        WORKSPACE_LAUNCHER_MOVE_TARGET=\"$locked_target\" awk -F '\\t' 'BEGIN { target = ENVIRON[\"WORKSPACE_LAUNCHER_MOVE_TARGET\"]; parent = target; sub(/\\/[^/]*$/, \"\", parent) } $1 != parent && $1 != target && index($1, target \"/\") != 1 { print }' %s > \"$move_file\"\n", shellSingleQuote(pickerActionPath(state, "move-roots")))
+	b.WriteString("      else : > \"$move_file\"; fi\n")
+	b.WriteString("      write_file move \"$mode_file\"\n")
+	fmt.Fprintf(&b, "      if [ -s \"$move_file\" ]; then write_file %s \"$footer_file\"; else write_file %s \"$footer_file\"; fi\n", shellSingleQuote(lifecycleMoveFooter()), shellSingleQuote("Move: no other configured roots | Esc back"))
+	b.WriteString("      request move\n")
+	fmt.Fprintf(&b, "      printf '%%s' %s\n", shellSingleQuote("change-query()+change-nth(..)+enable-search+change-prompt(Move: )+change-input-label( Move )+reload-sync(cat "+shellSingleQuote(moveFile)+")+"+modalFooterAction))
+	b.WriteString("    elif [ \"$mode\" = move ]; then menu_action; else printf '%s' ignore; fi\n    ;;\n")
 
 	b.WriteString("  begin-delete)\n")
 	b.WriteString("    if [ \"$mode\" = " + shellSingleQuote(actionModeMenu) + " ]; then\n")
@@ -567,9 +594,8 @@ submit_action() {
 
 	b.WriteString("  submit)\n")
 	b.WriteString("    case \"$mode\" in\n")
-	for _, mode := range []string{actionModeRename, actionModeMove} {
-		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%%s' ignore ;;\n", mode)
-	}
+	b.WriteString("      rename) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%s' ignore ;;\n")
+	b.WriteString("      move) if [ -n \"$target\" ]; then write_file \"$target\" \"$input_file\"; submit_action; fi; printf '%s' ignore ;;\n")
 	b.WriteString("      menu) leave_action ;;")
 	b.WriteByte('\n')
 	b.WriteString("      *) printf '%s' ignore ;;")
@@ -591,9 +617,8 @@ submit_action() {
 	b.WriteByte('\n')
 	b.WriteString("      menu) printf '%s' ignore ;;")
 	b.WriteByte('\n')
-	for _, mode := range []string{actionModeRename, actionModeMove} {
-		fmt.Fprintf(&b, "      %s) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%%s' ignore ;;\n", mode)
-	}
+	b.WriteString("      rename) write_file \"${FZF_QUERY-}\" \"$input_file\"; submit_action; printf '%s' ignore ;;\n")
+	b.WriteString("      move) if [ -n \"$target\" ]; then write_file \"$target\" \"$input_file\"; submit_action; fi; printf '%s' ignore ;;\n")
 	b.WriteString("      *) printf '%s' ignore ;;")
 	b.WriteByte('\n')
 	b.WriteString("    esac\n    ;;")
