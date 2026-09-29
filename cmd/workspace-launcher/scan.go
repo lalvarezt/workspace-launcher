@@ -252,12 +252,12 @@ func renderCandidate(cfg config, detail *repoDetails) candidate {
 		}
 		switch column {
 		case candidateColumnRoot:
-			display.WriteString(paintFieldStyled(styled, cDim, fitField(detail.child.rootLabel, cfg.rootLabelWidth)))
+			writeFieldStyled(&display, styled, cDim, detail.child.rootLabel, cfg.rootLabelWidth, false)
 			searchParts = append(searchParts, detail.child.rootLabel)
 		case candidateColumnName:
 			display.WriteString(markerField)
 			display.WriteByte(' ')
-			display.WriteString(paintFieldStyled(styled, cName, fitField(detail.child.name, cfg.nameWidth)))
+			writeFieldStyled(&display, styled, cName, detail.child.name, cfg.nameWidth, false)
 			searchParts = append(searchParts, detail.matchText)
 		case candidateColumnGit:
 			display.WriteString(renderGitFieldStyled(git, branch, cfg.gitColumnWidth, styled))
@@ -265,7 +265,7 @@ func renderCandidate(cfg config, detail *repoDetails) candidate {
 		case candidateColumnLanguage:
 			display.WriteString(renderLangFieldStyled(detail.lang, cfg.langColumnWidth, styled))
 		case candidateColumnAge:
-			display.WriteString(renderAgeFieldStyled(detail.ageText, cfg.ageColumnWidth, styled))
+			writeAgeFieldStyled(&display, detail.ageText, cfg.ageColumnWidth, styled)
 		}
 		if columnIndex < len(columns)-1 && gapWidth > 1 {
 			for range gapWidth - 1 {
@@ -349,6 +349,30 @@ func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 	}
 	// This read-only metadata probe has no output to flush on close.
 	defer func() { _ = file.Close() }()
+
+	if needGit && !needLanguage {
+		info, statErr := file.Stat()
+		if statErr != nil {
+			return facts, statErr
+		}
+		if info.IsDir() {
+			// Git's marker has a fixed name. Directory size must not affect
+			// probes that do not need language markers.
+			gitPath := filepath.Join(dir, ".git")
+			if gitInfo, gitErr := os.Lstat(gitPath); gitErr == nil {
+				facts.hasGit = true
+				facts.gitIsDir = gitInfo.IsDir()
+				if !facts.gitIsDir {
+					if content, readErr := os.ReadFile(gitPath); readErr == nil {
+						if gitDir, _, parseErr := parseGitDirFile(dir, content); parseErr == nil {
+							facts.gitDir = gitDir
+						}
+					}
+				}
+			}
+			return facts, nil
+		}
+	}
 
 	firstBatch := true
 	for {

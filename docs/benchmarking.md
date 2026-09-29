@@ -29,6 +29,16 @@ go test ./cmd/workspace-launcher -run '^$' -bench 'BuildCandidates|InspectGitMet
 Use the native suite when you want per-function allocation data and tighter feedback
 while working on a specific hot path.
 
+Run the picker path with the installed fzf in noninteractive filter mode:
+
+```sh
+go test ./cmd/workspace-launcher -run '^$' -bench '^BenchmarkLaunchFzf$' -benchmem -count=5
+```
+
+This benchmark includes scanning, sorting, picker setup, serialization, and the
+real fzf process. It checks the selected workspace and skips if fzf is unavailable.
+It excludes terminal rendering and human response time.
+
 ## End-to-End Headless Benchmarks
 
 Run the full app-level benchmark flow:

@@ -239,6 +239,12 @@ func centerField(text string, width int) string {
 
 func displayWidth(text string) int {
 	width := 0
+	for len(text) > 0 && text[0] < 0x80 {
+		if text[0] >= 0x20 && text[0] < 0x7f {
+			width++
+		}
+		text = text[1:]
+	}
 	for _, r := range text {
 		width += runeDisplayWidth(r)
 	}
@@ -290,6 +296,39 @@ func paintFieldStyled(styled bool, color, text string) string {
 	return color + text + cReset
 }
 
+// Write fitted fields into the row buffer without allocating padded strings.
+func writeFieldStyled(b *strings.Builder, styled bool, color, text string, fieldWidth int, right bool) {
+	if styled {
+		b.WriteString(color)
+	}
+	if fieldWidth > 0 {
+		textWidth := displayWidth(text)
+		if textWidth > fieldWidth {
+			b.WriteString(fitField(text, fieldWidth))
+		} else {
+			if !right {
+				b.WriteString(text)
+			}
+			writePadding(b, fieldWidth-textWidth)
+			if right {
+				b.WriteString(text)
+			}
+		}
+	}
+	if styled {
+		b.WriteString(cReset)
+	}
+}
+
+func writePadding(b *strings.Builder, count int) {
+	const spaces = "                                                                "
+	for count > len(spaces) {
+		b.WriteString(spaces)
+		count -= len(spaces)
+	}
+	b.WriteString(spaces[:count])
+}
+
 func renderFooterRootBadge(cfg config, root string) string {
 	label := pickerRootLabel(cfg, root)
 	width := computeFooterRootWidth(cfg.rootLabels)
@@ -318,18 +357,31 @@ func computeFooterRootWidth(labels map[string]string) int {
 }
 
 func renderAgeFieldStyled(age string, width int, styled bool) string {
+	var b strings.Builder
+	writeAgeFieldStyled(&b, age, width, styled)
+	return b.String()
+}
+
+func writeAgeFieldStyled(b *strings.Builder, age string, width int, styled bool) {
 	if width <= 0 {
-		return ""
+		return
 	}
 
-	render := func(text string, trailingPad bool) string {
-		if width == 1 {
-			return paintFieldStyled(styled, cTime, fitFieldRight(text, width))
+	render := func(text string, trailingPad bool) {
+		if styled {
+			b.WriteString(cTime)
 		}
-		if trailingPad {
-			return paintFieldStyled(styled, cTime, fitFieldRight(text, width-1)+" ")
+		fieldWidth := width
+		if trailingPad && width > 1 {
+			fieldWidth--
 		}
-		return paintFieldStyled(styled, cTime, fitFieldRight(text, width))
+		writeFieldStyled(b, false, "", text, fieldWidth, true)
+		if trailingPad && width > 1 {
+			b.WriteByte(' ')
+		}
+		if styled {
+			b.WriteString(cReset)
+		}
 	}
 
 	firstBlock, twoBlocks, ok := ageBlocks(age)
@@ -338,16 +390,19 @@ func renderAgeFieldStyled(age string, width int, styled bool) string {
 			continue
 		}
 		if displayWidth(candidate)+1 <= width {
-			return render(candidate, true)
+			render(candidate, true)
+			return
 		}
 		if displayWidth(candidate) <= width {
-			return render(candidate, false)
+			render(candidate, false)
+			return
 		}
 	}
 	if !ok {
-		return render(age, false)
+		render(age, false)
+		return
 	}
-	return render(firstBlock, false)
+	render(firstBlock, false)
 }
 
 func renderLangFieldStyled(lang string, width int, styled bool) string {
