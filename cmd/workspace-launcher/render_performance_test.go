@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,5 +87,55 @@ func TestCollectDirFactsGitOnlyMissingAndInvalidDirectories(t *testing.T) {
 		if _, err := collectDirFacts(path, true, false); err == nil {
 			t.Fatalf("expected a directory error for %s", path)
 		}
+	}
+}
+
+func TestRemainingDirMarkersPreservesUnseenEntries(t *testing.T) {
+	for _, marker := range []string{".git", "go.mod", "Cargo.toml", "package.json", "pyproject.toml", "requirements.txt", "setup.py", "init.lua", ".luarc.json", "Gemfile", "flake.nix", "default.nix"} {
+		t.Run(marker, func(t *testing.T) {
+			dir := t.TempDir()
+			if !remainingDirMarkersAbsent(dir, dirFacts{}, true, true) {
+				t.Fatal("empty directory must have no remaining markers")
+			}
+			// Enumeration recognizes the entry even when its target is missing.
+			if err := os.Symlink(filepath.Join(dir, "missing-target"), filepath.Join(dir, marker)); err != nil {
+				t.Fatal(err)
+			}
+			if remainingDirMarkersAbsent(dir, dirFacts{}, true, true) {
+				t.Fatalf("unseen marker %s must prevent early termination", marker)
+			}
+		})
+	}
+	// An unseen higher-priority language marker must not disappear just because
+	// a lower-priority marker has already been found.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if remainingDirMarkersAbsent(dir, dirFacts{hasCargoToml: true}, true, true) {
+		t.Fatal("unseen Go marker must preserve the remaining enumeration")
+	}
+}
+
+func TestCollectDirFactsLargeDirectoryMarkers(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 3000 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%04d", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	facts, err := collectDirFacts(dir, true, true)
+	if err != nil || facts != (dirFacts{}) {
+		t.Fatalf("large unmarked directory: facts=%+v, error=%v", facts, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: .git-data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	facts, err = collectDirFacts(dir, true, true)
+	if err != nil || !facts.hasGit || facts.gitIsDir || facts.gitDir != filepath.Join(dir, ".git-data") || detectLanguage(facts) != "Go" {
+		t.Fatalf("large marked directory: facts=%+v, error=%v", facts, err)
 	}
 }

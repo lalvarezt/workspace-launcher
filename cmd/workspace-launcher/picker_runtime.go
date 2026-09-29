@@ -42,6 +42,7 @@ type pickerRuntime struct {
 	candidateIndex map[string]int
 	changedRows    []bool
 	renderedWidths [5]int
+	renderedCols   int
 	layoutDetails  []repoDetails
 
 	mu           sync.RWMutex
@@ -333,18 +334,41 @@ func (r *pickerRuntime) dirtyJobsForRoot(root string) []dirtyJob {
 
 func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 	r.mu.Lock()
+	recomputeLayout := r.renderedWidths == [5]int{} || r.renderedCols != r.cfg.cols || len(r.layoutDetails) != len(r.candidates)
 	if len(r.layoutDetails) != len(r.candidates) {
 		r.layoutDetails = make([]repoDetails, len(r.candidates))
 	}
 	details := r.layoutDetails
-	for i := range r.candidates {
-		if r.candidates[i].detail != nil {
-			details[i] = *r.candidates[i].detail
-		} else {
-			details[i] = repoDetails{}
+	for i, changed := range r.changedRows {
+		if !changed || i >= len(r.candidates) {
+			continue
 		}
+		detail := r.candidates[i].detail
+		if detail == nil {
+			recomputeLayout = true
+			continue
+		}
+		old := &details[i]
+		// Dirty status changes color, not field width. Recompute dimensions
+		// only when content affecting width changes, or after resize/refresh.
+		if old.child.name != detail.child.name || old.ageText != detail.ageText || old.epoch != detail.epoch || old.git.present != detail.git.present || old.git.branchLabel != detail.git.branchLabel {
+			recomputeLayout = true
+		}
+		details[i] = *detail
 	}
-	cfg := candidateLayout(r.cfg, details)
+	cfg := r.cfg
+	if recomputeLayout {
+		for i := range r.candidates {
+			if r.candidates[i].detail != nil {
+				details[i] = *r.candidates[i].detail
+			} else {
+				details[i] = repoDetails{}
+			}
+		}
+		cfg = candidateLayout(cfg, details)
+	} else {
+		cfg.nameWidth, cfg.ageColumnWidth, cfg.langColumnWidth, cfg.gitColumnWidth, cfg.rootLabelWidth = r.renderedWidths[0], r.renderedWidths[1], r.renderedWidths[2], r.renderedWidths[3], r.renderedWidths[4]
+	}
 	widths := [5]int{cfg.nameWidth, cfg.ageColumnWidth, cfg.langColumnWidth, cfg.gitColumnWidth, cfg.rootLabelWidth}
 	layoutChanged := widths != r.renderedWidths
 	snapshot := make([]candidate, len(r.candidates))
@@ -364,6 +388,7 @@ func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 	}
 	r.candidates = snapshot
 	r.renderedWidths = widths
+	r.renderedCols = cfg.cols
 	clear(r.changedRows)
 	r.mu.Unlock()
 

@@ -375,6 +375,8 @@ func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 	}
 
 	firstBatch := true
+	scannedEntries := 0
+	checkedRemainingMarkers := false
 	for {
 		var names []string
 		var entries []os.DirEntry
@@ -448,7 +450,49 @@ func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 		if readErr != nil {
 			return facts, readErr
 		}
+		scannedEntries += len(names)
+		if !checkedRemainingMarkers && scannedEntries >= 1024 && len(names) == 256 {
+			checkedRemainingMarkers = true
+			// Small repositories benefit from enumeration. For large ones,
+			// fixed-name probes can prove that scanning further adds no facts.
+			if remainingDirMarkersAbsent(dir, facts, needGit, needLanguage) {
+				return facts, nil
+			}
+		}
 	}
+}
+
+func remainingDirMarkersAbsent(dir string, facts dirFacts, needGit, needLanguage bool) bool {
+	if needGit && !facts.hasGit {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	if needLanguage {
+		for _, marker := range [...]struct {
+			name  string
+			found bool
+		}{
+			{"go.mod", facts.hasGoMod},
+			{"Cargo.toml", facts.hasCargoToml},
+			{"package.json", facts.hasPackageJSON},
+			{"pyproject.toml", facts.hasPyproject},
+			{"requirements.txt", facts.hasRequirements},
+			{"setup.py", facts.hasSetupPy},
+			{"init.lua", facts.hasInitLua},
+			{".luarc.json", facts.hasLuarc},
+			{"Gemfile", facts.hasGemfile},
+			{"flake.nix", facts.hasFlakeNix},
+			{"default.nix", facts.hasDefaultNix},
+		} {
+			if !marker.found {
+				if _, err := os.Lstat(filepath.Join(dir, marker.name)); !errors.Is(err, os.ErrNotExist) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func buildRootLabels(roots []string) map[string]string {

@@ -214,7 +214,7 @@ func TestIncrementalPickerFlushMatchesFullRender(t *testing.T) {
 				for i, c := range r.candidates {
 					wantDetails[i] = *c.detail
 				}
-				want := renderCandidates(cfg, wantDetails)
+				want := renderCandidates(r.cfg, wantDetails)
 				if err := r.flushCandidates(); err != nil {
 					t.Fatal(err)
 				}
@@ -232,6 +232,16 @@ func TestIncrementalPickerFlushMatchesFullRender(t *testing.T) {
 			// A layout change must invalidate even otherwise unchanged rows.
 			r.candidates[1].detail.git.branchLabel = "x"
 			r.markRowChanged(1)
+			check()
+			// Resizing must also invalidate rows whose status did not change.
+			r.cfg.cols = 80
+			check()
+			r.cfg.cols = 32
+			check()
+			// Growing content after a cached layout must resize every row.
+			r.candidates[0].detail.child.name = strings.Repeat("界", 40)
+			r.candidates[0].detail.ageText = "10000d 00h 00m"
+			r.markRowChanged(0)
 			check()
 		}
 	}
