@@ -241,7 +241,7 @@ func classifyLinkedGitDir(gitDir string, isWorktree bool) (bool, bool) {
 			if componentEnd < len(cleanGitDir) && strings.HasPrefix(cleanGitDir[componentEnd+len(separator):], "modules"+separator) {
 				return true, false
 			}
-			return false, false
+			break
 		}
 		searchEnd = markerIndex + len(gitComponent) - 1
 	}

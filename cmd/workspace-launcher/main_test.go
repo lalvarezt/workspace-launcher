@@ -256,6 +256,25 @@ func TestInspectGitMetaWorktreeBranch(t *testing.T) {
 	}
 }
 
+func TestInspectGitMetaLockedWorktree(t *testing.T) {
+	repo := initTestRepo(t)
+	commitAt(t, repo, "1700000300", "base")
+	worktree := filepath.Join(t.TempDir(), "wt")
+	runGit(t, repo, "worktree", "add", "--detach", worktree)
+	runGit(t, repo, "worktree", "lock", worktree)
+
+	for _, wantMetadata := range []bool{false, true} {
+		meta := inspectGitMeta(worktree, false, wantMetadata, wantMetadata, false)
+		if !meta.isWorktree || !meta.isLocked || meta.isSubmodule {
+			t.Fatalf("metadata=%t: expected locked worktree, got %+v", wantMetadata, meta)
+		}
+	}
+	runGit(t, repo, "worktree", "unlock", worktree)
+	if meta := inspectGitMeta(worktree, false, true, true, false); meta.isLocked {
+		t.Fatal("unlocked worktree still marked locked")
+	}
+}
+
 func TestInspectGitMetaWorktreeUnderModulesPath(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "modules")
 	repo := filepath.Join(root, "repo")
