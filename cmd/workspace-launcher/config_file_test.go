@@ -64,7 +64,7 @@ func TestConfigFilePrecedence(t *testing.T) {
 		t.Fatalf("file settings not applied: %+v", cfg)
 	}
 	t.Setenv("WORKSPACE_LAUNCHER_ROOT", envRoot)
-	t.Setenv("WORKSPACE_LAUNCHER_RECENCY", "mtime")
+	t.Setenv("WORKSPACE_LAUNCHER_RECENCY", "opened")
 	t.Setenv("WORKSPACE_LAUNCHER_FZF_STYLE", "minimal")
 	t.Setenv("WORKSPACE_LAUNCHER_SHOW_LANGUAGE", "1")
 	t.Setenv("WORKSPACE_LAUNCHER_SHOW_GIT", "1")
@@ -75,15 +75,15 @@ func TestConfigFilePrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRootPaths(t, cfg.roots, []string{envRoot})
-	if cfg.recency != "mtime" || cfg.fzfStyle != "minimal" || !cfg.showLanguage || !cfg.showGit || cfg.gitDirty || cfg.jobs != min(2, runtime.NumCPU()) {
+	if cfg.recency != "opened" || cfg.fzfStyle != "minimal" || !cfg.showLanguage || !cfg.showGit || cfg.gitDirty || cfg.jobs != min(2, runtime.NumCPU()) {
 		t.Fatalf("env settings not applied: %+v", cfg)
 	}
-	cfg, err = parseConfig([]string{"--recency=opened", "--fzf-style=full", "--no-language", "--no-git", "--dirty", "--jobs=1", cliRoot})
+	cfg, err = parseConfig([]string{"--recency=mtime", "--fzf-style=full", "--no-language", "--no-git", "--dirty", "--jobs=1", cliRoot})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertRootPaths(t, cfg.roots, []string{cliRoot})
-	if cfg.recency != "opened" || cfg.fzfStyle != "full" || cfg.showLanguage || cfg.showGit || !cfg.gitDirty || cfg.jobs != 1 {
+	if cfg.recency != "mtime" || cfg.fzfStyle != "full" || cfg.showLanguage || cfg.showGit || !cfg.gitDirty || cfg.jobs != 1 {
 		t.Fatalf("CLI settings not applied: %+v", cfg)
 	}
 }

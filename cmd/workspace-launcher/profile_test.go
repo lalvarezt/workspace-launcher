@@ -103,23 +103,17 @@ func TestSerializedCandidatesMatchesPickerProtocol(t *testing.T) {
 		{path: "/repos/large", matchText: "large", display: strings.Repeat("界", 100000)},
 		{},
 	}
-	var want strings.Builder
-	for i := range candidates {
-		want.WriteString(serializeCandidate(&candidates[i]))
-		want.WriteByte('\n')
-	}
+	want := "/repos/with space\twith space\t\tmain\t\x1b[31mred\x1b[0m\tGo\n" +
+		"/repos/large\tlarge\t\t\t" + strings.Repeat("界", 100000) + "\n" +
+		"\t\t\t\t\n"
 	var got bytes.Buffer
 	if err := writeSerializedCandidates(&got, candidates); err != nil {
 		t.Fatal(err)
 	}
-	if got.String() != want.String() {
+	if got.String() != want {
 		t.Fatal("serialized rows differ from picker protocol")
 	}
-	if err := writeSerializedCandidates(failingCandidateWriter{}, candidates); !errors.Is(err, io.ErrClosedPipe) {
+	if err := writeSerializedCandidates(&candidateTestWriter{writeErr: io.ErrClosedPipe}, candidates); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("write error=%v", err)
 	}
 }
-
-type failingCandidateWriter struct{}
-
-func (failingCandidateWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

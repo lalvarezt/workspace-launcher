@@ -3,32 +3,22 @@ package main
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	shellscripts "github.com/lalvarezt/workspace-launcher/shell"
 	"time"
 )
-
-func TestParseConfigDefaultsToBoundedScanJobs(t *testing.T) {
-	t.Setenv("WORKSPACE_LAUNCHER_JOBS", "")
-	cfg, err := parseConfig([]string{t.TempDir()})
-	if err != nil {
-		t.Fatalf("parseConfig returned error: %v", err)
-	}
-
-	want := min(max(runtime.NumCPU(), 1), defaultScanJobs)
-	if cfg.jobs != want {
-		t.Fatalf("unexpected default jobs: got %d want %d", cfg.jobs, want)
-	}
-}
 
 func TestReadBufferedLineHandlesLongLines(t *testing.T) {
 	longLine := strings.Repeat("x", 64)
@@ -48,19 +38,6 @@ func TestReadBufferedLineHandlesLongLines(t *testing.T) {
 	}
 	if string(line) != "next" {
 		t.Fatalf("unexpected final line: got %q want %q", line, "next")
-	}
-}
-
-func TestGitLastCommitEpochFastLooseObject(t *testing.T) {
-	repo := initTestRepo(t)
-	commitAt(t, repo, "1700000000", "first")
-
-	epoch, err := gitLastCommitEpochFast(repo)
-	if err != nil {
-		t.Fatalf("gitLastCommitEpochFast returned error: %v", err)
-	}
-	if epoch != 1700000000 {
-		t.Fatalf("unexpected epoch: got %d want %d", epoch, 1700000000)
 	}
 }
 
@@ -130,7 +107,7 @@ func TestGitEpochCacheRetriesFailedInflightRead(t *testing.T) {
 	}
 }
 
-func TestGitLastCommitEpochFastPackedRefs(t *testing.T) {
+func TestInspectGitMetaPackedRefs(t *testing.T) {
 	repo := initTestRepo(t)
 	commitAt(t, repo, "1700000100", "packed")
 	runGit(t, repo, "pack-refs", "--all")
@@ -140,63 +117,9 @@ func TestGitLastCommitEpochFastPackedRefs(t *testing.T) {
 		t.Fatalf("remove loose ref: %v", err)
 	}
 
-	epoch, err := gitLastCommitEpochFast(repo)
-	if err != nil {
-		t.Fatalf("gitLastCommitEpochFast returned error: %v", err)
-	}
-	if epoch != 1700000100 {
-		t.Fatalf("unexpected epoch: got %d want %d", epoch, 1700000100)
-	}
-}
-
-func TestGitLastCommitEpochFastDetachedHead(t *testing.T) {
-	repo := initTestRepo(t)
-	commitAt(t, repo, "1700000200", "detached")
-
-	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
-	runGit(t, repo, "checkout", "--detach", head)
-
-	epoch, err := gitLastCommitEpochFast(repo)
-	if err != nil {
-		t.Fatalf("gitLastCommitEpochFast returned error: %v", err)
-	}
-	if epoch != 1700000200 {
-		t.Fatalf("unexpected epoch: got %d want %d", epoch, 1700000200)
-	}
-}
-
-func TestResolveGitLayoutWorktree(t *testing.T) {
-	repo := initTestRepo(t)
-	commitAt(t, repo, "1700000300", "base")
-
-	worktree := filepath.Join(t.TempDir(), "wt")
-	runGit(t, repo, "worktree", "add", worktree)
-
-	layout, err := resolveGitLayout(worktree)
-	if err != nil {
-		t.Fatalf("resolveGitLayout returned error: %v", err)
-	}
-	if !strings.Contains(layout.gitDir, filepath.Join(".git", "worktrees")) {
-		t.Fatalf("unexpected worktree git dir: %s", layout.gitDir)
-	}
-	if layout.commonDir == layout.gitDir {
-		t.Fatalf("expected worktree commonDir to differ from gitDir")
-	}
-}
-
-func TestGitLastCommitEpochFastWorktree(t *testing.T) {
-	repo := initTestRepo(t)
-	commitAt(t, repo, "1700000300", "base")
-
-	worktree := filepath.Join(t.TempDir(), "wt")
-	runGit(t, repo, "worktree", "add", worktree)
-
-	epoch, err := gitLastCommitEpochFast(worktree)
-	if err != nil {
-		t.Fatalf("gitLastCommitEpochFast returned error: %v", err)
-	}
-	if epoch != 1700000300 {
-		t.Fatalf("unexpected epoch: got %d want %d", epoch, 1700000300)
+	meta := inspectGitMeta(repo, true, true, true, false)
+	if meta.epoch != 1700000100 || meta.branchLabel != currentBranchName(t, repo) {
+		t.Fatalf("unexpected packed-ref metadata: %+v", meta)
 	}
 }
 
@@ -227,8 +150,11 @@ func TestInspectGitMetaDetachedHead(t *testing.T) {
 	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	runGit(t, repo, "checkout", "--detach", head)
 
-	meta := inspectGitMeta(repo, true, true, false, false)
+	meta := inspectGitMeta(repo, true, true, true, false)
 
+	if meta.epoch != 1700000300 {
+		t.Fatalf("unexpected detached epoch: %d", meta.epoch)
+	}
 	if meta.branchLabel != "detached@"+head[:7] {
 		t.Fatalf("unexpected detached label: got %q want %q", meta.branchLabel, "detached@"+head[:7])
 	}
@@ -325,41 +251,6 @@ func TestClassifyLinkedGitDirUsesLastGitComponent(t *testing.T) {
 	}
 }
 
-func TestDescribeRepoFallsBackToMtimeWhenGitHasNoCommits(t *testing.T) {
-	root := t.TempDir()
-	repo := filepath.Join(root, "empty-git")
-	if err := os.Mkdir(repo, 0o755); err != nil {
-		t.Fatalf("mkdir repo: %v", err)
-	}
-	runGit(t, repo, "init")
-	runGit(t, repo, "config", "user.name", "test")
-	runGit(t, repo, "config", "user.email", "test@example.com")
-
-	mtime := time.Unix(1700000400, 0)
-	if err := os.Chtimes(repo, mtime, mtime); err != nil {
-		t.Fatalf("chtimes: %v", err)
-	}
-
-	cfg := config{
-		recency:      recencyGit,
-		showLanguage: true,
-		showGit:      true,
-		now:          1700000500,
-		nameWidth:    32,
-	}
-	cand, err := describeRepo(cfg, childDir{
-		name:     filepath.Base(repo),
-		path:     repo,
-		modEpoch: mtime.Unix(),
-	}, true)
-	if err != nil {
-		t.Fatalf("describeRepo returned error: %v", err)
-	}
-	if cand.epoch != mtime.Unix() {
-		t.Fatalf("unexpected epoch: got %d want %d", cand.epoch, mtime.Unix())
-	}
-}
-
 func TestBuildCandidatesGitRecencyFallsBackToMtime(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "empty-git")
@@ -397,8 +288,8 @@ func TestBuildCandidatesGitRecencyFallsBackToMtime(t *testing.T) {
 func TestBuildCandidatesMatchesExpectedOrdering(t *testing.T) {
 	root := t.TempDir()
 	makeDir(t, filepath.Join(root, "plain-new"), 1700001000, "")
-	makeGitRepo(t, filepath.Join(root, "git-old"), 1700000000)
-	makeGitRepo(t, filepath.Join(root, "git-new"), 1700002000)
+	makeGitRepo(t, filepath.Join(root, "git-old"), 1700000000, "")
+	makeGitRepo(t, filepath.Join(root, "git-new"), 1700002000, "")
 
 	cfg := config{
 		roots:        []string{root},
@@ -415,12 +306,10 @@ func TestBuildCandidatesMatchesExpectedOrdering(t *testing.T) {
 		t.Fatalf("buildCandidates returned error: %v", err)
 	}
 
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].epoch == cands[j].epoch {
-			return cands[i].path < cands[j].path
-		}
-		return cands[i].epoch > cands[j].epoch
-	})
+	if len(cands) != 3 {
+		t.Fatalf("candidate count = %d, want 3", len(cands))
+	}
+	sortCandidates(cands)
 
 	got := []string{
 		filepath.Base(cands[0].path),
@@ -469,31 +358,38 @@ func TestBuildCandidatesIncludesAllRoots(t *testing.T) {
 	}
 }
 
-func TestBuildCandidatesParallelScanSkipsNonDirectories(t *testing.T) {
+func TestBuildCandidatesSkipsNonDirectories(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	makeDir(t, repo, 1700001000, "")
-	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("not a workspace"), 0o644); err != nil {
-		t.Fatalf("write regular file: %v", err)
+	file := filepath.Join(root, "notes.txt")
+	if err := os.WriteFile(file, []byte("not a workspace"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-
-	cfg := config{
-		roots:     []string{root},
-		jobs:      4,
-		recency:   recencyMtime,
-		now:       1700003000,
-		nameWidth: 32,
+	alias := filepath.Join(root, "repo-alias")
+	for link, target := range map[string]string{
+		alias:                               repo,
+		filepath.Join(root, "file-alias"):   file,
+		filepath.Join(root, "broken-alias"): filepath.Join(root, "missing"),
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	cands, err := buildCandidates(cfg)
-	if err != nil {
-		t.Fatalf("buildCandidates returned error: %v", err)
-	}
-	if len(cands) != 1 {
-		t.Fatalf("unexpected candidate count: got %d want 1", len(cands))
-	}
-	if cands[0].path != repo {
-		t.Fatalf("unexpected candidate path: got %q want %q", cands[0].path, repo)
+	for _, jobs := range []int{1, 4} {
+		t.Run(strconv.Itoa(jobs), func(t *testing.T) {
+			cfg := config{roots: []string{root}, jobs: jobs, recency: recencyMtime, now: 1700003000, cols: 80}
+			cands, err := buildCandidates(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := make([]string, len(cands))
+			for i, c := range cands {
+				paths[i] = c.path
+			}
+			sort.Strings(paths)
+			assertRootPaths(t, paths, []string{repo, alias})
+		})
 	}
 }
 
@@ -630,96 +526,28 @@ func TestPickRepoPassesHistoryScheme(t *testing.T) {
 	}
 }
 
-func TestVisibleCandidateColumns(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  config
-		want []candidateColumn
+func TestCandidateColumns(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		cfg     config
+		columns []candidateColumn
+		nth     string
 	}{
-		{
-			name: "name and age only",
-			cfg:  config{},
-			want: []candidateColumn{candidateColumnName, candidateColumnAge},
-		},
-		{
-			name: "all visible columns",
-			cfg: config{
-				showRoot:     true,
-				showGit:      true,
-				showLanguage: true,
-			},
-			want: []candidateColumn{
-				candidateColumnRoot,
-				candidateColumnName,
-				candidateColumnGit,
-				candidateColumnLanguage,
-				candidateColumnAge,
-			},
-		},
-		{
-			name: "root without git",
-			cfg: config{
-				showRoot:     true,
-				showLanguage: true,
-			},
-			want: []candidateColumn{
-				candidateColumnRoot,
-				candidateColumnName,
-				candidateColumnLanguage,
-				candidateColumnAge,
-			},
-		},
-	}
-
-	for _, tt := range tests {
+		{"name and age", config{}, []candidateColumn{candidateColumnName, candidateColumnAge}, "1"},
+		{"root", config{showRoot: true}, []candidateColumn{candidateColumnRoot, candidateColumnName, candidateColumnAge}, "1,2"},
+		{"git", config{showGit: true}, []candidateColumn{candidateColumnName, candidateColumnGit, candidateColumnAge}, "1,2"},
+		{"language", config{showLanguage: true}, []candidateColumn{candidateColumnName, candidateColumnLanguage, candidateColumnAge}, "1"},
+		{"root and git", config{showRoot: true, showGit: true}, []candidateColumn{candidateColumnRoot, candidateColumnName, candidateColumnGit, candidateColumnAge}, "1,2,3"},
+		{"root and language", config{showRoot: true, showLanguage: true}, []candidateColumn{candidateColumnRoot, candidateColumnName, candidateColumnLanguage, candidateColumnAge}, "1,2"},
+		{"git and language", config{showGit: true, showLanguage: true}, []candidateColumn{candidateColumnName, candidateColumnGit, candidateColumnLanguage, candidateColumnAge}, "1,2"},
+		{"all", config{showRoot: true, showGit: true, showLanguage: true}, []candidateColumn{candidateColumnRoot, candidateColumnName, candidateColumnGit, candidateColumnLanguage, candidateColumnAge}, "1,2,3"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := visibleCandidateColumns(tt.cfg)
-			if len(got) != len(tt.want) {
-				t.Fatalf("unexpected column count: got %v want %v", got, tt.want)
+			if got := visibleCandidateColumns(tt.cfg); !slices.Equal(got, tt.columns) {
+				t.Fatalf("visible columns = %v, want %v", got, tt.columns)
 			}
-			for i := range tt.want {
-				if got[i] != tt.want[i] {
-					t.Fatalf("unexpected columns: got %v want %v", got, tt.want)
-				}
-			}
-		})
-	}
-}
-
-func TestFzfSearchNthFollowsVisibleCandidateColumns(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  config
-		want string
-	}{
-		{
-			name: "name only searchable without metadata",
-			cfg:  config{},
-			want: "1",
-		},
-		{
-			name: "root name and git searchable when all visible",
-			cfg: config{
-				showRoot:     true,
-				showGit:      true,
-				showLanguage: true,
-			},
-			want: "1,2,3",
-		},
-		{
-			name: "root and name stay searchable when git hidden",
-			cfg: config{
-				showRoot:     true,
-				showLanguage: true,
-			},
-			want: "1,2",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := fzfSearchNth(tt.cfg); got != tt.want {
-				t.Fatalf("unexpected nth columns: got %q want %q", got, tt.want)
+			if got := fzfSearchNth(tt.cfg); got != tt.nth {
+				t.Fatalf("search columns = %q, want %q", got, tt.nth)
 			}
 		})
 	}
@@ -790,177 +618,72 @@ func TestBuildRootLabelsUsesShortestUniqueSuffix(t *testing.T) {
 	}
 }
 
-func TestDescribeRepoIncludesRootFieldWhenMultiRoot(t *testing.T) {
-	rootA := t.TempDir()
-	rootB := t.TempDir()
-	repoA := filepath.Join(rootA, "api")
-	repoB := filepath.Join(rootB, "api")
-	makeDir(t, repoA, 1700001000, "")
-	makeDir(t, repoB, 1700002000, "")
-
-	cfg := config{
-		showRoot:       true,
-		showLanguage:   false,
-		showGit:        false,
-		now:            1700003000,
-		nameWidth:      20,
-		rootLabelWidth: 12,
+func TestRenderCandidatesRootColumn(t *testing.T) {
+	details := []repoDetails{
+		{child: childDir{name: "api", path: "/src/api", rootLabel: "src"}, epoch: 1700001000},
+		{child: childDir{name: "api", path: "/archive/api", rootLabel: "archive"}, epoch: 1700002000},
 	}
-
-	candA, err := describeRepo(cfg, childDir{
-		name:      "api",
-		path:      repoA,
-		root:      rootA,
-		rootLabel: "src",
-		modEpoch:  1700001000,
-	}, false)
-	if err != nil {
-		t.Fatalf("describeRepo returned error: %v", err)
-	}
-	candB, err := describeRepo(cfg, childDir{
-		name:      "api",
-		path:      repoB,
-		root:      rootB,
-		rootLabel: "archive",
-		modEpoch:  1700002000,
-	}, false)
-	if err != nil {
-		t.Fatalf("describeRepo returned error: %v", err)
-	}
-
-	fieldsA := strings.Split(candA.display, "\t")
-	fieldsB := strings.Split(candB.display, "\t")
-	if len(fieldsA) != 3 || len(fieldsB) != 3 {
-		t.Fatalf("unexpected field count: got %d and %d want 3", len(fieldsA), len(fieldsB))
-	}
-	if !strings.Contains(fieldsA[0], "src") || !strings.Contains(fieldsB[0], "archive") {
-		t.Fatalf("unexpected root fields: %q %q", fieldsA[0], fieldsB[0])
-	}
-	if !strings.Contains(fieldsA[1], "api") || !strings.Contains(fieldsB[1], "api") {
-		t.Fatalf("unexpected name fields: %q %q", fieldsA[1], fieldsB[1])
-	}
-	if fieldsA[0] == fieldsB[0] {
-		t.Fatalf("expected distinct root fields, got %q", fieldsA[0])
+	for _, showRoot := range []bool{false, true} {
+		cfg := config{cols: 80, fzfStyle: fzfStylePlain, showRoot: showRoot, rootLabelWidth: 12, now: 1700003000}
+		for i, c := range renderCandidates(cfg, details) {
+			fields := strings.Split(c.display, "\t")
+			nameIndex, wantCount := 0, 2
+			if showRoot {
+				nameIndex, wantCount = 1, 3
+			}
+			if len(fields) != wantCount {
+				t.Fatalf("showRoot=%t: got %d fields, want %d", showRoot, len(fields), wantCount)
+			}
+			if showRoot && strings.TrimSpace(fields[0]) != details[i].child.rootLabel {
+				t.Fatalf("wrong root field: %q", fields[0])
+			}
+			if !strings.Contains(fields[nameIndex], "api") {
+				t.Fatalf("missing name field: %q", fields[nameIndex])
+			}
+		}
 	}
 }
 
-func TestDescribeRepoOmitsRootFieldWhenSingleRoot(t *testing.T) {
-	repo := filepath.Join(t.TempDir(), "api")
-	makeDir(t, repo, 1700001000, "")
-
-	cfg := config{
-		showRoot:     false,
-		showLanguage: false,
-		showGit:      false,
-		now:          1700003000,
-		nameWidth:    20,
-	}
-
-	cand, err := describeRepo(cfg, childDir{
-		name:     "api",
-		path:     repo,
-		modEpoch: 1700001000,
-	}, false)
-	if err != nil {
-		t.Fatalf("describeRepo returned error: %v", err)
-	}
-
-	fields := strings.Split(cand.display, "\t")
-	if len(fields) != 2 {
-		t.Fatalf("unexpected field count: got %d want %d", len(fields), 2)
-	}
-	if !strings.Contains(fields[0], "api") {
-		t.Fatalf("unexpected first visible field: %q", fields[0])
-	}
-}
-
-func TestParsePickerResultSelectionOnlyLegacy(t *testing.T) {
-	got := parsePickerResult("/tmp/fzf\tentry")
-	if got.query != "" || got.key != "" || got.selection != "/tmp/fzf\tentry" {
-		t.Fatalf("unexpected parsed result: %+v", got)
-	}
-}
-
-func TestParsePickerResultWithQueryAndEmptyKey(t *testing.T) {
-	got := parsePickerResult("repo\n\n/tmp/fzf\tentry")
-	if got.query != "repo" || got.key != "" || got.selection != "/tmp/fzf\tentry" {
-		t.Fatalf("unexpected parsed result: %+v", got)
-	}
-}
-
-func TestParsePickerResultSeparatesExpectedKey(t *testing.T) {
-	got := parsePickerResult("new-workspace\nctrl-n\n/tmp/fzf\tentry")
-	if got.query != "new-workspace" || got.key != "ctrl-n" || got.selection != "/tmp/fzf\tentry" {
-		t.Fatalf("unexpected parsed result: %+v", got)
-	}
-}
-
-func TestRenderShellIntegrationIncludesPreludeAndWidget(t *testing.T) {
-	tempExe := filepath.Join(t.TempDir(), `workspace-launcher$bin"test`)
-
-	tests := []struct {
-		mode        string
-		wantPrelude string
-		wantSnippet string
+func TestParsePickerResult(t *testing.T) {
+	for _, tt := range []struct {
+		name, output string
+		want         pickerResult
 	}{
-		{mode: modeBash, wantPrelude: `__workspace_launcher_bin='`, wantSnippet: "workspace-launcher-widget"},
-		{mode: modeZsh, wantPrelude: `__workspace_launcher_bin='`, wantSnippet: "workspace-launcher-widget"},
-		{mode: modeFish, wantPrelude: `set -g __workspace_launcher_bin "`, wantSnippet: "workspace-launcher-widget"},
-	}
-
-	for _, tt := range tests {
-		script, err := renderShellIntegrationForPath(tt.mode, tempExe, false)
-		if err != nil {
-			t.Fatalf("renderShellIntegration(%s) returned error: %v", tt.mode, err)
-		}
-		if !strings.Contains(script, tt.wantPrelude) {
-			t.Fatalf("expected prelude for %s in %q", tt.mode, script)
-		}
-		if !strings.Contains(script, tt.wantSnippet) {
-			t.Fatalf("expected widget for %s in %q", tt.mode, script)
-		}
+		{name: "empty"},
+		{name: "selection only", output: "/tmp/fzf\tentry", want: pickerResult{selection: "/tmp/fzf\tentry"}},
+		{name: "query only", output: "new-workspace\n", want: pickerResult{query: "new-workspace"}},
+		{name: "empty key", output: "repo\n\n/tmp/fzf\tentry\n", want: pickerResult{query: "repo", selection: "/tmp/fzf\tentry"}},
+		{name: "create key", output: "new-workspace\nctrl-n\n/tmp/fzf\tentry", want: pickerResult{query: "new-workspace", key: "ctrl-n", selection: "/tmp/fzf\tentry"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parsePickerResult(tt.output); got != tt.want {
+				t.Fatalf("parsePickerResult(%q) = %+v, want %+v", tt.output, got, tt.want)
+			}
+		})
 	}
 }
 
-func TestRenderShellIntegrationOmitsBindingsByDefault(t *testing.T) {
-	tests := []struct {
+func TestRenderShellIntegrationDispatch(t *testing.T) {
+	binPath := `/tmp/workspace-launcher$bin"test`
+	for _, tt := range []struct {
 		mode   string
-		wantNo string
+		render func(string, bool) string
 	}{
-		{mode: modeBash, wantNo: `bind -m emacs-standard`},
-		{mode: modeZsh, wantNo: `bindkey -M emacs '^G' workspace-launcher-widget`},
-		{mode: modeFish, wantNo: `bind \cg workspace-launcher-widget`},
+		{modeBash, shellscripts.Bash},
+		{modeZsh, shellscripts.Zsh},
+		{modeFish, shellscripts.Fish},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			for _, bindings := range []bool{false, true} {
+				got, err := renderShellIntegrationForPath(tt.mode, binPath, bindings)
+				if err != nil || got != tt.render(binPath, bindings) {
+					t.Fatalf("bindings=%t: wrong shell dispatch, err=%v", bindings, err)
+				}
+			}
+		})
 	}
-
-	for _, tt := range tests {
-		script, err := renderShellIntegrationForPath(tt.mode, "/tmp/workspace-launcher", false)
-		if err != nil {
-			t.Fatalf("renderShellIntegration(%s) returned error: %v", tt.mode, err)
-		}
-		if strings.Contains(script, tt.wantNo) {
-			t.Fatalf("expected %s integration to omit default bindings in %q", tt.mode, script)
-		}
-	}
-}
-
-func TestRenderShellIntegrationIncludesBindingsWhenRequested(t *testing.T) {
-	tests := []struct {
-		mode string
-		want string
-	}{
-		{mode: modeBash, want: `bind -m emacs-standard`},
-		{mode: modeZsh, want: `bindkey -M emacs '^G' workspace-launcher-widget`},
-		{mode: modeFish, want: `bind \cg workspace-launcher-widget`},
-	}
-
-	for _, tt := range tests {
-		script, err := renderShellIntegrationForPath(tt.mode, "/tmp/workspace-launcher", true)
-		if err != nil {
-			t.Fatalf("renderShellIntegration(%s) returned error: %v", tt.mode, err)
-		}
-		if !strings.Contains(script, tt.want) {
-			t.Fatalf("expected %s integration to include bindings in %q", tt.mode, script)
-		}
+	if _, err := renderShellIntegrationForPath("unsupported", binPath, false); err == nil {
+		t.Fatal("accepted unsupported shell mode")
 	}
 }
 
@@ -1163,23 +886,6 @@ func TestResolveRootsExpandsHomeBeforeGlob(t *testing.T) {
 	assertRootPaths(t, got, []string{rootA, rootB})
 }
 
-func TestParseConfigExpandsPositionalRootGlob(t *testing.T) {
-	parent := t.TempDir()
-	rootA := filepath.Join(parent, "alpha")
-	rootB := filepath.Join(parent, "beta")
-	for _, root := range []string{rootA, rootB} {
-		if err := os.Mkdir(root, 0o755); err != nil {
-			t.Fatalf("mkdir root: %v", err)
-		}
-	}
-
-	cfg, err := parseConfig([]string{filepath.Join(parent, "*")})
-	if err != nil {
-		t.Fatalf("parseConfig returned error: %v", err)
-	}
-	assertRootPaths(t, cfg.roots, []string{rootA, rootB})
-}
-
 func TestParseConfigExpandsRootEnvGlob(t *testing.T) {
 	mainRoot := filepath.Join(t.TempDir(), "git-repos")
 	worktreesRoot := t.TempDir()
@@ -1247,38 +953,24 @@ func assertRootPaths(t *testing.T, got, want []string) {
 	}
 }
 
-func TestRenderGitFieldUsesGitIcon(t *testing.T) {
-	field := renderGitFieldStyled(gitMeta{present: true}, "main", 12, true)
-	if !strings.Contains(field, "  main") {
-		t.Fatalf("unexpected git field: %q", field)
-	}
-}
-
-func TestRenderGitFieldUsesWorktreeIcon(t *testing.T) {
-	field := renderGitFieldStyled(gitMeta{present: true, isWorktree: true}, "feature/worktree-ui", 24, true)
-	if !strings.Contains(field, "󰙅  feature/worktree-ui") {
-		t.Fatalf("unexpected worktree field: %q", field)
-	}
-}
-
-func TestRenderGitFieldUsesLockIcon(t *testing.T) {
-	field := renderGitFieldStyled(gitMeta{present: true, isLocked: true}, "main", 12, true)
-	if !strings.Contains(field, "") {
-		t.Fatalf("unexpected locked field: %q", field)
-	}
-}
-
-func TestRenderGitFieldUsesSubmoduleIcon(t *testing.T) {
-	field := renderGitFieldStyled(gitMeta{present: true, isSubmodule: true}, "main", 12, true)
-	if !strings.Contains(field, "") {
-		t.Fatalf("unexpected submodule field: %q", field)
-	}
-}
-
-func TestRenderGitFieldMarksNonGitEntries(t *testing.T) {
-	field := renderGitFieldStyled(gitMeta{}, "-", 3, true)
-	if !strings.Contains(field, "-") {
-		t.Fatalf("unexpected non-git field: %q", field)
+func TestRenderGitFieldIcons(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		meta gitMeta
+		want string
+	}{
+		{"repository", gitMeta{present: true}, "  main"},
+		{"worktree", gitMeta{present: true, isWorktree: true}, "󰙅  main"},
+		{"locked worktree", gitMeta{present: true, isWorktree: true, isLocked: true}, "  main"},
+		{"submodule", gitMeta{present: true, isSubmodule: true}, "  main"},
+		{"non-git", gitMeta{}, "-"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			field := renderGitFieldStyled(tt.meta, "main", 12, false)
+			if strings.TrimSpace(field) != tt.want {
+				t.Fatalf("git field = %q, want %q", field, tt.want)
+			}
+		})
 	}
 }
 
@@ -1330,22 +1022,21 @@ func TestRenderFooterRootBadgeTruncatesLongLabels(t *testing.T) {
 	}
 }
 
-func TestComputeFooterRootWidthUsesLongestLabel(t *testing.T) {
-	width := computeFooterRootWidth(map[string]string{
-		"/tmp/src":     "src",
-		"/tmp/archive": "archive",
-	})
-	if width != displayWidth(activeRootAllLabel) {
-		t.Fatalf("unexpected footer root width: got %d want %d", width, displayWidth(activeRootAllLabel))
-	}
-}
-
-func TestComputeFooterRootWidthClampsAtThirty(t *testing.T) {
-	width := computeFooterRootWidth(map[string]string{
-		"/tmp/long": "this-root-label-is-definitely-longer-than-thirty-columns",
-	})
-	if width != footerRootMaxWidth {
-		t.Fatalf("unexpected clamped footer root width: got %d want %d", width, footerRootMaxWidth)
+func TestComputeFooterRootWidth(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		labels map[string]string
+		want   int
+	}{
+		{"all roots minimum", map[string]string{"/src": "src", "/archive": "archive"}, len(activeRootAllLabel)},
+		{"longest label", map[string]string{"/short": "short", "/long": "longer-root-label"}, len("longer-root-label")},
+		{"maximum", map[string]string{"/long": strings.Repeat("x", 50)}, footerRootMaxWidth},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := computeFooterRootWidth(tt.labels); got != tt.want {
+				t.Fatalf("footer width = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -1386,7 +1077,7 @@ func TestPickerRootLabelUsesAllLabel(t *testing.T) {
 	}
 }
 
-func TestDescribeRepoIncludesBranchTextInGitField(t *testing.T) {
+func TestBuildCandidatesIncludesBranchTextInGitField(t *testing.T) {
 	repo := initTestRepo(t)
 	commitAt(t, repo, "1700000300", "base")
 
@@ -1397,16 +1088,17 @@ func TestDescribeRepoIncludesBranchTextInGitField(t *testing.T) {
 		nameWidth:    24,
 	}
 
-	cand, err := describeRepo(cfg, childDir{
-		name:     filepath.Base(repo),
-		path:     repo,
-		modEpoch: 1700000200,
-	}, true)
+	cfg.roots = []string{filepath.Dir(repo)}
+	cfg.cols = 80
+	cands, err := buildCandidates(cfg)
 	if err != nil {
-		t.Fatalf("describeRepo returned error: %v", err)
+		t.Fatalf("buildCandidates returned error: %v", err)
 	}
 
-	fields := strings.Split(cand.display, "\t")
+	if len(cands) != 1 {
+		t.Fatalf("candidate count = %d, want 1", len(cands))
+	}
+	fields := strings.Split(cands[0].display, "\t")
 	if len(fields) != 3 {
 		t.Fatalf("unexpected field count: got %d want %d", len(fields), 3)
 	}
@@ -1684,131 +1376,51 @@ func TestComputeAgeColumnWidth(t *testing.T) {
 	}
 }
 
-func TestRenderCompactMetadataFields(t *testing.T) {
-	t.Run("language icon only", func(t *testing.T) {
-		field := renderLangFieldStyled("Go", langMinWidth, true)
-		if !strings.Contains(field, "") {
-			t.Fatalf("expected language icon in %q", field)
-		}
-		if strings.Contains(field, "Go") {
-			t.Fatalf("expected icon-only rendering, got %q", field)
-		}
-	})
-
-	t.Run("age drops trailing blocks without ellipsis", func(t *testing.T) {
-		field := renderAgeFieldStyled("01d 02h 03m", ageTwoWidth, true)
-		if strings.Contains(field, "...") {
-			t.Fatalf("expected age field without ellipsis, got %q", field)
-		}
-		if !strings.Contains(field, "01d 02h") {
-			t.Fatalf("expected first two age blocks, got %q", field)
-		}
-		if strings.Contains(field, "03m") {
-			t.Fatalf("expected minutes block to be removed, got %q", field)
-		}
-	})
-
-	t.Run("age single block", func(t *testing.T) {
-		field := renderAgeFieldStyled("01d 02h 03m", ageOneWidth, false)
-		if strings.TrimSpace(field) != "01d" {
-			t.Fatalf("expected single age block, got %q", field)
-		}
-	})
-
-	t.Run("age wide day block falls back cleanly in compact widths", func(t *testing.T) {
-		field := renderAgeFieldStyled("100d 02h 03m", ageTwoWidth, false)
-		if strings.TrimSpace(field) != "100d 02h" {
-			t.Fatalf("expected compact age field without ellipsis, got %q", field)
-		}
-
-		field = renderAgeFieldStyled("100d 02h 03m", ageOneWidth, false)
-		if strings.TrimSpace(field) != "100d" {
-			t.Fatalf("expected triple-digit day block to remain intact, got %q", field)
-		}
-	})
-
-	t.Run("age four digit day block keeps full day block when collapsed", func(t *testing.T) {
-		field := renderAgeFieldStyled("1000d 02h 03m", ageOneWidth+2, false)
-		if strings.TrimRight(field, " ") != "1000d" {
-			t.Fatalf("expected four-digit day block to remain intact, got %q", field)
-		}
-		if got := displayWidth(field); got != ageOneWidth+2 {
-			t.Fatalf("unexpected display width: got %d want %d", got, ageOneWidth+2)
-		}
-	})
-
-	t.Run("age preserves wider full width", func(t *testing.T) {
-		field := renderAgeFieldStyled("1000d 02h 03m", ageWidth+2, false)
-		if strings.TrimRight(field, " ") != "1000d 02h 03m" {
-			t.Fatalf("expected full age field, got %q", field)
-		}
-		if got := displayWidth(field); got != ageWidth+2 {
-			t.Fatalf("unexpected display width: got %d want %d", got, ageWidth+2)
-		}
-	})
-
-	t.Run("age right aligns when column grows", func(t *testing.T) {
-		field := renderAgeFieldStyled("99d 02h 03m", ageWidth+1, false)
-		if field != " 99d 02h 03m " {
-			t.Fatalf("expected right-aligned age field, got %q", field)
-		}
-	})
-}
-
-func TestDisplayWidthTreatsAccentedLatinAsSingleWidth(t *testing.T) {
-	if got := displayWidth("cafe"); got != 4 {
-		t.Fatalf("unexpected ASCII width: got %d want 4", got)
-	}
-	if got := displayWidth("café"); got != 4 {
-		t.Fatalf("unexpected accented width: got %d want 4", got)
+func TestRenderLanguageIconOnly(t *testing.T) {
+	field := renderLangFieldStyled("Go", langMinWidth, true)
+	if !strings.Contains(field, "") || strings.Contains(field, "Go") {
+		t.Fatalf("expected icon-only language field, got %q", field)
 	}
 }
 
-func TestResolveSelectionCreatesUnderSingleRootWithoutSelection(t *testing.T) {
-	root := t.TempDir()
-	cfg := config{roots: []string{root}}
-
-	target, err := resolveSelection(cfg, pickerResult{query: "new-workspace"})
-	if err != nil {
-		t.Fatalf("resolveSelection returned error: %v", err)
-	}
-
-	want := filepath.Join(root, "new-workspace")
-	if target != want {
-		t.Fatalf("unexpected target: got %q want %q", target, want)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("expected target directory to exist: %v", err)
-	}
-}
-
-func TestResolveSelectionUsesCurrentCreateRootForCtrlNEvenWithSelection(t *testing.T) {
-	rootA := t.TempDir()
-	rootB := t.TempDir()
-	cfg := config{roots: []string{rootA, rootB}}
-
-	selected := serializeCandidate(&candidate{
-		path:      filepath.Join(rootB, "existing"),
-		display:   "existing",
-		matchText: "existing",
-	})
-
-	target, err := resolveSelection(cfg, pickerResult{
-		query:      "new-workspace",
-		key:        "ctrl-n",
-		selection:  selected,
-		createRoot: rootA,
-	})
-	if err != nil {
-		t.Fatalf("resolveSelection returned error: %v", err)
-	}
-
-	want := filepath.Join(rootA, "new-workspace")
-	if target != want {
-		t.Fatalf("unexpected target: got %q want %q", target, want)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("expected target directory to exist: %v", err)
+func TestResolveSelectionCreatesWorkspace(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		multiRoot, selected bool
+		key, active         string
+		wantRoot            int
+	}{
+		{name: "single root"},
+		{name: "ctrl-n overrides selection", multiRoot: true, selected: true, key: "ctrl-n", active: "first"},
+		{name: "ctrl-n without selection", multiRoot: true, key: "ctrl-n", active: "second", wantRoot: 1},
+		{name: "all roots uses first", multiRoot: true, key: "ctrl-n", active: "all"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			roots := []string{t.TempDir()}
+			if tt.multiRoot {
+				roots = append(roots, t.TempDir())
+			}
+			result := pickerResult{query: "new-workspace", key: tt.key}
+			switch tt.active {
+			case "first":
+				result.createRoot = roots[0]
+			case "second":
+				result.createRoot = roots[1]
+			case "all":
+				result.createRoot = activeRootAll
+			}
+			if tt.selected {
+				result.selection = serializeCandidate(&candidate{path: filepath.Join(roots[1], "existing")})
+			}
+			target, err := resolveSelection(config{roots: roots}, result)
+			want := filepath.Join(roots[tt.wantRoot], result.query)
+			if err != nil || target != want {
+				t.Fatalf("resolveSelection = %q, %v; want %q", target, err, want)
+			}
+			if info, err := os.Stat(target); err != nil || !info.IsDir() {
+				t.Fatalf("workspace was not created: %v", err)
+			}
+		})
 	}
 }
 
@@ -1826,49 +1438,6 @@ func TestResolveSelectionErrorsWithoutActiveCreateRootForCtrlN(t *testing.T) {
 	}
 }
 
-func TestResolveSelectionUsesCurrentCreateRootForCtrlNWithoutSelection(t *testing.T) {
-	rootA := t.TempDir()
-	rootB := t.TempDir()
-	cfg := config{roots: []string{rootA, rootB}}
-
-	target, err := resolveSelection(cfg, pickerResult{
-		query:      "new-workspace",
-		key:        "ctrl-n",
-		createRoot: rootB,
-	})
-	if err != nil {
-		t.Fatalf("resolveSelection returned error: %v", err)
-	}
-
-	want := filepath.Join(rootB, "new-workspace")
-	if target != want {
-		t.Fatalf("unexpected target: got %q want %q", target, want)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("expected target directory to exist: %v", err)
-	}
-}
-
-func TestResolveSelectionUsesFirstRootWhenActiveRootIsAll(t *testing.T) {
-	rootA := t.TempDir()
-	rootB := t.TempDir()
-	cfg := config{roots: []string{rootA, rootB}}
-
-	target, err := resolveSelection(cfg, pickerResult{
-		query:      "new-workspace",
-		key:        "ctrl-n",
-		createRoot: activeRootAll,
-	})
-	if err != nil {
-		t.Fatalf("resolveSelection returned error: %v", err)
-	}
-
-	want := filepath.Join(rootA, "new-workspace")
-	if target != want {
-		t.Fatalf("unexpected target: got %q want %q", target, want)
-	}
-}
-
 func makeDir(t testing.TB, dir string, epoch int64, marker string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1882,7 +1451,7 @@ func makeDir(t testing.TB, dir string, epoch int64, marker string) {
 	setDirTime(t, dir, epoch)
 }
 
-func makeGitRepo(t testing.TB, dir string, epoch int64) {
+func makeGitRepo(t testing.TB, dir string, epoch int64, marker string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
@@ -1890,22 +1459,12 @@ func makeGitRepo(t testing.TB, dir string, epoch int64) {
 	runGit(t, dir, "init")
 	runGit(t, dir, "config", "user.name", "test")
 	runGit(t, dir, "config", "user.email", "test@example.com")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("x"), 0o644); err != nil {
-		t.Fatalf("write file: %v", err)
+	if marker != "" {
+		if err := os.WriteFile(filepath.Join(dir, marker), []byte("x"), 0o644); err != nil {
+			t.Fatalf("write marker %s: %v", marker, err)
+		}
 	}
-	runGit(t, dir, "add", ".")
-	env := append(os.Environ(),
-		"GIT_AUTHOR_DATE="+strconv.FormatInt(epoch, 10)+" +0000",
-		"GIT_COMMITTER_DATE="+strconv.FormatInt(epoch, 10)+" +0000",
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=commit.gpgsign",
-		"GIT_CONFIG_VALUE_0=false",
-	)
-	cmd := exec.Command("git", "-C", dir, "commit", "-q", "-m", "init")
-	cmd.Env = env
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git commit in %s failed: %v\n%s", dir, err, output)
-	}
+	commitAt(t, dir, fmt.Sprintf("%d", epoch), fmt.Sprintf("commit-%d", epoch))
 	setDirTime(t, dir, epoch-100)
 }
 

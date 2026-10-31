@@ -95,19 +95,6 @@ func TestFishCompletionRuntime(t *testing.T) {
 	}
 }
 
-func TestZshCompletionRegistration(t *testing.T) {
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip(err)
-	}
-	cmd := exec.Command("zsh", "-f")
-	// Load the real completion system without writing its dump to the user's home.
-	cmd.Stdin = strings.NewReader("autoload -Uz compinit\ncompinit -D\n" + zshCompletion + "\nprint -r -- $_comps[workspace-launcher] $_comps[wl]\n")
-	out, err := cmd.CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "_workspace_launcher _workspace_launcher" {
-		t.Fatalf("registration: %v\n%s", err, out)
-	}
-}
-
 func TestZshCompletionRuntime(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {

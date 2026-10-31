@@ -5,45 +5,27 @@ import (
 	"testing"
 )
 
-func TestGeneratedScriptsInjectBinaryPreludeWithoutFallback(t *testing.T) {
-	tests := []struct {
-		name       string
-		script     string
-		wantPrefix string
-		noFallback string
-		noCompat   string
+func TestGeneratedScriptPrelude(t *testing.T) {
+	binPath := `/tmp/workspace-launcher$bin"test's\path`
+	for _, tt := range []struct {
+		name   string
+		render func(string, bool) string
+		want   string
 	}{
-		{
-			name:       "bash",
-			script:     Bash(`/tmp/workspace-launcher$bin"test`, false),
-			wantPrefix: "__workspace_launcher_bin='",
-			noFallback: `: "${__workspace_launcher_bin:=workspace-launcher}"`,
-			noCompat:   `BASH_VERSINFO`,
-		},
-		{
-			name:       "zsh",
-			script:     Zsh(`/tmp/workspace-launcher$bin"test`, false),
-			wantPrefix: "__workspace_launcher_bin='",
-			noFallback: `: "${__workspace_launcher_bin:=workspace-launcher}"`,
-		},
-		{
-			name:       "fish",
-			script:     Fish(`/tmp/workspace-launcher$bin"test`, false),
-			wantPrefix: `set -g __workspace_launcher_bin "`,
-			noFallback: `set -q __workspace_launcher_bin; or set -g __workspace_launcher_bin workspace-launcher`,
-		},
-	}
-
-	for _, tt := range tests {
-		if !strings.HasPrefix(tt.script, tt.wantPrefix) {
-			t.Fatalf("%s script missing injected prelude: %q", tt.name, tt.script)
-		}
-		if strings.Contains(tt.script, tt.noFallback) {
-			t.Fatalf("%s script still contains fallback logic: %q", tt.name, tt.script)
-		}
-		if tt.noCompat != "" && strings.Contains(tt.script, tt.noCompat) {
-			t.Fatalf("%s script still contains compatibility fallback logic: %q", tt.name, tt.script)
-		}
+		{"bash", Bash, `__workspace_launcher_bin='/tmp/workspace-launcher$bin"test'\''s\path'`},
+		{"zsh", Zsh, `__workspace_launcher_bin='/tmp/workspace-launcher$bin"test'\''s\path'`},
+		{"fish", Fish, `set -g __workspace_launcher_bin "/tmp/workspace-launcher\$bin\"test's\\path"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			script := tt.render(binPath, false)
+			prelude := strings.SplitN(script, "\n", 2)[0]
+			if prelude != tt.want {
+				t.Fatalf("prelude = %q, want %q", prelude, tt.want)
+			}
+			if !strings.Contains(script, "workspace-launcher-widget") {
+				t.Fatal("missing shell widget")
+			}
+		})
 	}
 }
 
@@ -61,38 +43,23 @@ func TestBashScriptUsesAcceptLineRefreshFlow(t *testing.T) {
 	}
 }
 
-func TestGeneratedScriptsOmitBindingsByDefault(t *testing.T) {
-	tests := []struct {
-		name   string
-		script string
-		wantNo string
+func TestGeneratedScriptBindings(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		render  func(string, bool) string
+		binding string
 	}{
-		{name: "bash", script: Bash("/tmp/workspace-launcher", false), wantNo: `bind -m emacs-standard`},
-		{name: "zsh", script: Zsh("/tmp/workspace-launcher", false), wantNo: `bindkey -M emacs '^G' workspace-launcher-widget`},
-		{name: "fish", script: Fish("/tmp/workspace-launcher", false), wantNo: `bind \cg workspace-launcher-widget`},
-	}
-
-	for _, tt := range tests {
-		if strings.Contains(tt.script, tt.wantNo) {
-			t.Fatalf("%s script unexpectedly includes bindings: %q", tt.name, tt.script)
-		}
-	}
-}
-
-func TestGeneratedScriptsIncludeBindingsWhenRequested(t *testing.T) {
-	tests := []struct {
-		name   string
-		script string
-		want   string
-	}{
-		{name: "bash", script: Bash("/tmp/workspace-launcher", true), want: `bind -m emacs-standard`},
-		{name: "zsh", script: Zsh("/tmp/workspace-launcher", true), want: `bindkey -M emacs '^G' workspace-launcher-widget`},
-		{name: "fish", script: Fish("/tmp/workspace-launcher", true), want: `bind \cg workspace-launcher-widget`},
-	}
-
-	for _, tt := range tests {
-		if !strings.Contains(tt.script, tt.want) {
-			t.Fatalf("%s script missing bindings: %q", tt.name, tt.script)
-		}
+		{"bash", Bash, `bind -m emacs-standard`},
+		{"zsh", Zsh, `bindkey -M emacs '^G' workspace-launcher-widget`},
+		{"fish", Fish, `bind \cg workspace-launcher-widget`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, bindings := range []bool{false, true} {
+				script := tt.render("/tmp/workspace-launcher", bindings)
+				if strings.Contains(script, tt.binding) != bindings {
+					t.Fatalf("bindings=%t: wrong binding inclusion in script", bindings)
+				}
+			}
+		})
 	}
 }

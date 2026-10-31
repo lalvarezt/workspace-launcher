@@ -336,28 +336,11 @@ func createBenchWorkspaceRoot(b testing.TB, root string, repoCount int, withGit 
 		dir := filepath.Join(root, fmt.Sprintf("repo-%04d", i))
 		epoch := int64(1700000000 + i)
 		if withGit {
-			makeBenchGitRepo(b, dir, epoch, benchmarkMarkerFile(i))
+			makeGitRepo(b, dir, epoch, benchmarkMarkerFile(i))
 			continue
 		}
 		makeDir(b, dir, epoch, benchmarkMarkerFile(i))
 	}
-}
-
-func makeBenchGitRepo(b testing.TB, dir string, epoch int64, marker string) {
-	b.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		b.Fatalf("mkdir %s: %v", dir, err)
-	}
-	runGit(b, dir, "init")
-	runGit(b, dir, "config", "user.name", "test")
-	runGit(b, dir, "config", "user.email", "test@example.com")
-	if marker != "" {
-		if err := os.WriteFile(filepath.Join(dir, marker), []byte("x"), 0o644); err != nil {
-			b.Fatalf("write marker %s: %v", marker, err)
-		}
-	}
-	commitAt(b, dir, fmt.Sprintf("%d", epoch), fmt.Sprintf("commit-%d", epoch))
-	setDirTime(b, dir, epoch-100)
 }
 
 func benchmarkMarkerFile(index int) string {

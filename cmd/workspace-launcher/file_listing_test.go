@@ -12,11 +12,9 @@ func TestFileListCommand(t *testing.T) {
 	for _, tt := range []struct {
 		name, configured, available, want string
 	}{
-		{"configured", "printf custom | cat", "loc eza", "printf custom | cat"},
-		{"eza preferred", "", "loc eza", "eza --long --group-directories-first --color=always ."},
+		{"configured", "printf custom | cat", "eza", "printf custom | cat"},
 		{"eza", "", "eza", "eza --long --group-directories-first --color=always ."},
 		{"ls", "", "", "ls"},
-		{"loc ignored", "", "loc", "ls"},
 		{"blank", " \t", "eza", "eza --long --group-directories-first --color=always ."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

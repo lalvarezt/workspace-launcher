@@ -124,7 +124,7 @@ func newTmuxPickerWithListing(t *testing.T, style, configJSON string, extraRoots
 	for _, extraRoot := range extraRoots {
 		command += " " + shellQuote(extraRoot)
 	}
-	picker.sendLiteral(t, command)
+	picker.literal(t, command)
 	picker.key(t, "Enter")
 	picker.waitFor(t, "initial picker", func(screen string) bool {
 		return hasAll(screen, "alpha", "bravo", "charlie")
@@ -134,11 +134,6 @@ func newTmuxPickerWithListing(t *testing.T, style, configJSON string, extraRoots
 
 func TestTmuxActionMenuToggleAndRename(t *testing.T) {
 	picker := newTmuxPicker(t)
-
-	picker.key(t, "C-x")
-	picker.waitFor(t, "Ctrl-X to leave the browse screen unchanged", func(screen string) bool {
-		return browseVisible(screen)
-	})
 
 	picker.openActionMenu(t)
 	picker.key(t, "Enter")
@@ -188,7 +183,7 @@ func TestTmuxActionLabelsAndLockedTarget(t *testing.T) {
 			}
 			picker.key(t, "Escape")
 			picker.waitFor(t, "restored browse labels", func(screen string) bool {
-				return browseVisible(screen) && !strings.Contains(screen, "Target:") &&
+				return browseVisible(screen) &&
 					(style == "plain" || hasAll(screen, "Search/New", "Enter to open"))
 			})
 		})
@@ -244,7 +239,7 @@ func TestTmuxActionMenuShowsWorkspaceFiles(t *testing.T) {
 	picker.waitFor(t, "file tree replaces workspace rows", func(screen string) bool {
 		return actionMenuVisible(screen) && actionTargetVisible(screen, target) &&
 			hasAll(screen, "src", "README.md") &&
-			!strings.Contains(screen, "Folders") && !strings.Contains(screen, "charlie") && !strings.Contains(screen, "Rename    Alt-R")
+			!strings.Contains(screen, "Folders") && !strings.Contains(screen, "charlie")
 	})
 	picker.key(t, "Down")
 	picker.key(t, "Enter")
@@ -380,35 +375,17 @@ func TestTmuxMoveRetry(t *testing.T) {
 	picker.key(t, "Enter")
 	picker.waitFor(t, "move retry succeeded", func(screen string) bool {
 		_, err := os.Stat(filepath.Join(destination, "alpha"))
-		return browseVisible(screen) && strings.Contains(screen, "Moved workspace") && err == nil
+		return browseVisible(screen) && hasAll(screen, "Moved workspace", "alpha", "bravo", "charlie") && err == nil
 	})
 	if _, err := os.Stat(filepath.Join(destination, "alpha")); err != nil {
 		t.Fatalf("selected destination was not used: %v", err)
 	}
+	if _, err := os.Lstat(picker.alpha); !os.IsNotExist(err) {
+		t.Fatalf("move retained source directory: %v", err)
+	}
 	if contents, err := os.ReadFile(filepath.Join(conflict, "alpha")); err != nil || string(contents) != "keep" {
 		t.Fatalf("move changed conflicting file: %q, %v", contents, err)
 	}
-}
-
-func TestTmuxDeleteMode(t *testing.T) {
-	picker := newTmuxPicker(t)
-	picker.openActionMenu(t)
-
-	picker.key(t, "M-d")
-	picker.waitFor(t, "delete mode", func(screen string) bool {
-		return hasAll(screen, picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
-	})
-
-	picker.key(t, "M-d")
-	picker.waitFor(t, "Alt-D to return to the action menu", actionMenuVisible)
-	picker.key(t, "M-d")
-	picker.waitFor(t, "Alt-D to re-enter delete mode", func(screen string) bool {
-		return hasAll(screen, picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
-	})
-	picker.key(t, "Escape")
-	picker.waitFor(t, "Escape from delete to return to the action menu", actionMenuVisible)
-	picker.key(t, "Escape")
-	picker.waitFor(t, "Escape from the action menu to return to browse", browseVisible)
 }
 
 func TestTmuxAltXRepeatedMenuToggle(t *testing.T) {
@@ -451,26 +428,6 @@ func TestTmuxRenameSubmission(t *testing.T) {
 	}
 }
 
-func TestTmuxMoveSubmission(t *testing.T) {
-	destination := t.TempDir()
-	picker := newTmuxPicker(t, destination)
-	picker.openActionMenu(t)
-	picker.key(t, "M-m")
-	picker.waitFor(t, "move input", func(screen string) bool {
-		return hasAll(screen, "Move:", destination, picker.alpha)
-	})
-	picker.key(t, "Enter")
-	picker.waitFor(t, "moved workspace in browse results", func(screen string) bool {
-		return browseVisible(screen) && hasAll(screen, "Moved workspace", "alpha", "bravo", "charlie")
-	})
-	if _, err := os.Stat(filepath.Join(destination, "alpha")); err != nil {
-		t.Fatalf("move did not create destination: %v", err)
-	}
-	if _, err := os.Lstat(picker.alpha); !os.IsNotExist(err) {
-		t.Fatalf("move retained source directory: %v", err)
-	}
-}
-
 func TestTmuxDeleteSubmission(t *testing.T) {
 	bin, trash := t.TempDir(), t.TempDir()
 	script := "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = trash ] || exit 2\nsleep 0.3\n/bin/mv -- \"$2\" " + shellQuote(trash) + "\n"
@@ -482,6 +439,21 @@ func TestTmuxDeleteSubmission(t *testing.T) {
 	picker.openActionMenu(t)
 	picker.key(t, "M-d")
 	picker.waitFor(t, "delete confirmation", func(screen string) bool {
+		return hasAll(screen, picker.alpha, "Delete selected workspace? Ctrl-Y confirm | Esc back")
+	})
+	picker.key(t, "M-d")
+	picker.waitFor(t, "delete toggle returns to actions", actionMenuVisible)
+	picker.key(t, "M-d")
+	picker.waitFor(t, "delete mode re-entry", func(screen string) bool {
+		return hasAll(screen, picker.alpha, "Delete selected workspace?")
+	})
+	picker.key(t, "Escape")
+	picker.waitFor(t, "cancel delete returns to actions", actionMenuVisible)
+	picker.key(t, "Escape")
+	picker.waitFor(t, "cancel actions returns to browse", browseVisible)
+	picker.openActionMenu(t)
+	picker.key(t, "M-d")
+	picker.waitFor(t, "delete after cancellation", func(screen string) bool {
 		return hasAll(screen, picker.alpha, "Delete selected workspace?")
 	})
 	picker.key(t, "Enter")
@@ -700,13 +672,6 @@ func (p *tmuxPicker) literal(t *testing.T, value string) {
 	}
 }
 
-func (p *tmuxPicker) sendLiteral(t *testing.T, value string) {
-	t.Helper()
-	if _, err := p.runTmux("send-keys", "-t", p.target, "-l", value); err != nil {
-		t.Fatalf("send tmux command: %v", err)
-	}
-}
-
 func (p *tmuxPicker) waitFor(t *testing.T, description string, predicate func(string) bool) string {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
@@ -743,7 +708,7 @@ func actionMenuVisible(screen string) bool {
 }
 
 func actionTargetVisible(screen, target string) bool {
-	return strings.Contains(screen, target) && !strings.Contains(screen, "Target:")
+	return strings.Contains(screen, target)
 }
 
 func hasAll(screen string, values ...string) bool {

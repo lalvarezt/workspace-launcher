@@ -8,37 +8,62 @@ import (
 	"testing"
 )
 
-func TestWriteFieldStyledMatchesFormatting(t *testing.T) {
-	for _, text := range []string{"", "repo", "café", "界面", "e\u0301", "  main", "a\x00\t\x7fb", "\xffrepo", strings.Repeat("x", 100)} {
-		for _, fieldWidth := range []int{-1, 0, 1, 2, 3, 4, 8, 32, 130} {
-			for _, right := range []bool{false, true} {
-				for _, styled := range []bool{false, true} {
-					want := fitField(text, fieldWidth)
-					if right {
-						want = fitFieldRight(text, fieldWidth)
-					}
-					want = paintFieldStyled(styled, cName, want)
-					var got strings.Builder
-					got.WriteString("prefix\t")
-					writeFieldStyled(&got, styled, cName, text, fieldWidth, right)
-					if got.String() != "prefix\t"+want {
-						t.Fatalf("text=%q width=%d right=%v styled=%v: got %q, want %q", text, fieldWidth, right, styled, got.String(), "prefix\t"+want)
-					}
+func TestWriteFieldStyled(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		width      int
+		right      bool
+		want       string
+	}{
+		{name: "negative width", text: "repo", width: -1},
+		{name: "zero width", text: "repo"},
+		{name: "empty", width: 3, want: "   "},
+		{name: "exact fit", text: "repo", width: 4, want: "repo"},
+		{name: "left padding", text: "repo", width: 6, want: "repo  "},
+		{name: "right padding", text: "repo", width: 6, right: true, want: "  repo"},
+		{name: "short truncation", text: "repo", width: 2, want: "re"},
+		{name: "ellipsis", text: "repository", width: 6, want: "rep..."},
+		{name: "right truncation", text: "repository", width: 6, right: true, want: "rep..."},
+		{name: "accented", text: "café", width: 5, want: "café "},
+		{name: "wide runes", text: "界面", width: 3, want: "界"},
+		{name: "wide ellipsis", text: "界面界", width: 4, want: "... "},
+		{name: "combining", text: "e\u0301", width: 2, want: "e\u0301 "},
+		{name: "control characters", text: "a\x00\t\x7fb", width: 3, want: "a\x00\t\x7fb "},
+		{name: "invalid utf8", text: "\xffrepo", width: 6, want: "\xffrepo "},
+		{name: "large padding", text: "x", width: 130, want: "x" + strings.Repeat(" ", 129)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, styled := range []bool{false, true} {
+				want := tt.want
+				if styled {
+					want = cName + want + cReset
+				}
+				var got strings.Builder
+				got.WriteString("prefix\t")
+				writeFieldStyled(&got, styled, cName, tt.text, tt.width, tt.right)
+				if got.String() != "prefix\t"+want {
+					t.Fatalf("styled=%t: got %q, want %q", styled, got.String(), "prefix\t"+want)
 				}
 			}
-		}
+		})
 	}
 }
 
-func TestDisplayWidthMatchesRuneWidths(t *testing.T) {
-	for _, text := range []string{"", "plain ascii", "a\x00\t\x7fb", "café", "界面", "repo-界-e\u0301", "\xffrepo", "\u200d main"} {
-		want := 0
-		for _, r := range text {
-			want += runeDisplayWidth(r)
-		}
-		if got := displayWidth(text); got != want {
-			t.Fatalf("displayWidth(%q)=%d, want %d", text, got, want)
-		}
+func TestDisplayWidth(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		want int
+	}{
+		{"", 0}, {"plain ascii", 11}, {"a\x00\t\x7fb", 2},
+		{"café", 4}, {"界面", 4}, {"repo-界-e\u0301", 9},
+		{"界\x00\t\x7fb", 3},
+		{"\xffrepo", 5}, {"\u200d main", 6},
+	} {
+		t.Run(tt.text, func(t *testing.T) {
+			if got := displayWidth(tt.text); got != tt.want {
+				t.Fatalf("displayWidth(%q) = %d, want %d", tt.text, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -58,6 +83,11 @@ func TestWriteAgeFieldStyled(t *testing.T) {
 		{"12d 03h 04m", 0, ""},
 		{"", 4, "    "},
 		{"界", 4, " 界 "},
+		{"100d 02h 03m", ageTwoWidth, "100d 02h"},
+		{"100d 02h 03m", ageOneWidth, "100d"},
+		{"1000d 02h 03m", ageOneWidth + 2, "1000d "},
+		{"1000d 02h 03m", ageWidth + 2, "1000d 02h 03m "},
+		{"99d 02h 03m", ageWidth + 1, " 99d 02h 03m "},
 	} {
 		for _, styled := range []bool{false, true} {
 			want := tt.want

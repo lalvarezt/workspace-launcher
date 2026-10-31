@@ -131,9 +131,4 @@ func TestWorkspaceHistoryConfig(t *testing.T) {
 			t.Fatalf("accepted invalid arguments: %v", args)
 		}
 	}
-	t.Setenv("WORKSPACE_LAUNCHER_RECENCY", "git")
-	cfg, err := parseConfig([]string{"--recency=opened", t.TempDir()})
-	if err != nil || cfg.recency != recencyOpened {
-		t.Fatalf("recency override: %s %v", cfg.recency, err)
-	}
 }

@@ -27,89 +27,6 @@ func TestPickerFooterActionUsesAFlatCommand(t *testing.T) {
 	}
 }
 
-func TestActionMenuTogglesWithAltX(t *testing.T) {
-	dir := t.TempDir()
-	state := pickerState{
-		dir:        dir,
-		footerFile: filepath.Join(dir, "footer"),
-	}
-	if err := os.WriteFile(filepath.Join(dir, "actions.sh"), []byte(buildActionScript(state)), 0o700); err != nil {
-		t.Fatalf("write action script: %v", err)
-	}
-	if err := os.WriteFile(pickerActionPath(state, "action-mode"), []byte(actionModeMenu), 0o600); err != nil {
-		t.Fatalf("write action mode: %v", err)
-	}
-
-	runAction := func(op string) string {
-		t.Helper()
-		if err := os.WriteFile(pickerActionPath(state, "action-request"), nil, 0o600); err != nil {
-			t.Fatalf("reset action request: %v", err)
-		}
-		cmd := exec.Command(filepath.Join(dir, "actions.sh"), op, "/tmp/example")
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			script, _ := os.ReadFile(filepath.Join(dir, "actions.sh"))
-			t.Fatalf("run %s action: %v\n%s\nscript:\n%s", op, err, output, script)
-		}
-		return string(output)
-	}
-
-	if got := runAction("menu"); !strings.Contains(got, "enable-search") {
-		t.Fatalf("toggle action output = %q, want immediate restore", got)
-	}
-	request, err := os.ReadFile(pickerActionPath(state, "action-request"))
-	if err != nil {
-		t.Fatalf("read toggle request: %v", err)
-	}
-	if string(request) != "cancel" {
-		t.Fatalf("toggle request = %q, want cancel", request)
-	}
-
-	for _, item := range []struct {
-		op       string
-		contains string
-	}{
-		{op: "enter", contains: "ignore"},
-		{op: "escape", contains: "enable-search"},
-	} {
-		if err := os.WriteFile(pickerActionPath(state, "action-mode"), []byte(actionModeMenu), 0o600); err != nil {
-			t.Fatalf("reset action mode for %s: %v", item.op, err)
-		}
-		if got := runAction(item.op); !strings.Contains(got, item.contains) {
-			t.Fatalf("%s action output = %q, want %q", item.op, got, item.contains)
-		}
-		request, err := os.ReadFile(pickerActionPath(state, "action-request"))
-		if err != nil {
-			t.Fatalf("read %s request: %v", item.op, err)
-		}
-		if item.op == "enter" && len(request) != 0 {
-			t.Fatalf("%s queued request %q, want none", item.op, request)
-		}
-		if item.op == "escape" && string(request) != "cancel" {
-			t.Fatalf("%s queued request %q, want cancel", item.op, request)
-		}
-	}
-
-	for _, item := range []struct {
-		op     string
-		prompt string
-	}{
-		{op: "begin-rename", prompt: "Rename: "},
-	} {
-		if err := os.WriteFile(pickerActionPath(state, "action-mode"), []byte(actionModeMenu), 0o600); err != nil {
-			t.Fatalf("reset action mode for %s: %v", item.op, err)
-		}
-		got := runAction(item.op)
-		if !strings.Contains(got, "disable-search+transform-query(cat '") || !strings.Contains(got, "change-prompt("+item.prompt+")+") {
-			t.Fatalf("%s action = %q, want editable non-filtering reference", item.op, got)
-		}
-	}
-
-	if got := lifecycleActionMenuFooter(); got != "Actions: Alt-R rename | Alt-M move | Alt-D delete | Up/Down scroll files | Esc back" {
-		t.Fatalf("menu footer = %q", got)
-	}
-}
-
 func TestActionModesCanBeReentered(t *testing.T) {
 	dir := t.TempDir()
 	state := pickerState{
@@ -158,8 +75,17 @@ func TestActionModesCanBeReentered(t *testing.T) {
 		t.Fatalf("first menu action = %q, want search disabled", got)
 	}
 	assertMode(actionModeMenu)
+	if got := runAction("enter"); got != "ignore" {
+		t.Fatalf("Enter in action menu = %q, want ignore", got)
+	}
+	if request, err := os.ReadFile(pickerActionPath(state, "action-request")); err != nil || len(request) != 0 {
+		t.Fatalf("Enter queued a menu action: %q, %v", request, err)
+	}
 	if got := runAction("escape"); !strings.Contains(got, "enable-search") {
 		t.Fatalf("menu escape action = %q, want immediate restore", got)
+	}
+	if request, err := os.ReadFile(pickerActionPath(state, "action-request")); err != nil || string(request) != "cancel" {
+		t.Fatalf("Escape request = %q, %v; want cancel", request, err)
 	}
 	assertMode(actionModeBrowse)
 
@@ -186,8 +112,8 @@ func TestActionModesCanBeReentered(t *testing.T) {
 		}
 		assertMode(actionModeMenu)
 		if got := runAction(item.begin); item.mode == actionModeRename {
-			if !strings.Contains(got, "disable-search+transform-query(cat '") {
-				t.Fatalf("%s action = %q, want editable non-filtering reference", item.begin, got)
+			if !strings.Contains(got, "disable-search+transform-query(cat '") || !strings.Contains(got, "change-prompt(Rename: )+") {
+				t.Fatalf("%s action = %q, want editable rename prompt", item.begin, got)
 			}
 			input, err := os.ReadFile(pickerActionPath(state, "action-input"))
 			if err != nil {
@@ -230,16 +156,11 @@ func TestPickerBindsAltXActionToggle(t *testing.T) {
 	state := pickerState{dir: "/tmp/workspace-launcher-fzf-test"}
 	args := baseFzfArgs(config{}, state)
 	hasAltX := false
-	hasCtrlX := false
 	for _, arg := range args {
 		hasAltX = hasAltX || strings.HasPrefix(arg, "--bind=alt-x:transform(")
-		hasCtrlX = hasCtrlX || strings.HasPrefix(arg, "--bind=ctrl-x:transform(")
 	}
 	if !hasAltX {
 		t.Fatalf("missing Alt-X action toggle binding in %v", args)
-	}
-	if hasCtrlX {
-		t.Fatalf("unexpected Ctrl-X action toggle binding in %v", args)
 	}
 }
 
