@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 	"testing"
 )
 
-func TestPackedWorktreesShareGitFallback(t *testing.T) {
+func TestPackedRepositoriesShareGitFallback(t *testing.T) {
 	repo := initTestRepo(t)
 	commitAt(t, repo, "1700000300", "packed")
 	root := t.TempDir()
@@ -61,6 +62,10 @@ func TestPackedWorktreesShareGitFallback(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	meta := inspectGitMetaWithCache(repo, true, true, true, false, cache)
+	if meta.epoch != 1700000300 {
+		t.Fatalf("main repository epoch=%d", meta.epoch)
+	}
 	content, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +101,55 @@ func TestPackedEpochUsesRequestedCommitAndRetriesFailures(t *testing.T) {
 	epoch, err := readCommitEpochWithCache(repo, layout, hash, cache)
 	if err != nil || epoch != 1700000300 {
 		t.Fatalf("epoch=%d, error=%v, want original commit timestamp", epoch, err)
+	}
+}
+
+func TestInspectGitMetaPackedFallbackPinsCommit(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failure_%t", fail), func(t *testing.T) {
+			repo := initTestRepo(t)
+			commitAt(t, repo, "1700000300", "first")
+			first := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+			commitAt(t, repo, "1700000400", "second")
+			second := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+			runGit(t, repo, "repack", "-ad")
+			runGit(t, repo, "prune-packed")
+			runGit(t, repo, "update-ref", "HEAD", first)
+
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			calls := filepath.Join(bin, "calls")
+			script := "#!/bin/sh\nprintf 'call\\n' >> " + shellSingleQuote(calls) + "\n" +
+				shellSingleQuote(git) + " -C " + shellSingleQuote(repo) + " update-ref HEAD " + second + "\n"
+			if fail {
+				script += "exit 1\n"
+			} else {
+				script += "exec " + shellSingleQuote(git) + " \"$@\"\n"
+			}
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			meta := inspectGitMeta(repo, true, true, true, false)
+			wantEpoch := int64(1700000300)
+			if fail {
+				wantEpoch = 0
+			}
+			if meta.headHash != first || meta.epoch != wantEpoch {
+				t.Fatalf("HEAD moved during fallback: got %+v, want commit %s, epoch %d", meta, first, wantEpoch)
+			}
+			content, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Count(content, []byte("call\n")); got != 1 {
+				t.Fatalf("Git subprocesses=%d, want 1", got)
+			}
+		})
 	}
 }
 

@@ -116,6 +116,20 @@ func TestGitEpochCacheCoalescesConcurrentReads(t *testing.T) {
 	}
 }
 
+func TestGitEpochCacheRetriesFailedInflightRead(t *testing.T) {
+	failed := &gitEpochLoad{done: make(chan struct{}), err: os.ErrNotExist}
+	close(failed.done)
+	cache := &gitEpochCache{inflight: map[string]*gitEpochLoad{"shared-hash": failed}}
+	read := false
+	epoch, err := cache.load("shared-hash", func() (int64, error) {
+		read = true
+		return 1700000050, nil
+	})
+	if !read || err != nil || epoch != 1700000050 {
+		t.Fatalf("repository did not retry failed shared read: read=%t epoch=%d err=%v", read, epoch, err)
+	}
+}
+
 func TestGitLastCommitEpochFastPackedRefs(t *testing.T) {
 	repo := initTestRepo(t)
 	commitAt(t, repo, "1700000100", "packed")

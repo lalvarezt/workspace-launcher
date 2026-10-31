@@ -49,15 +49,21 @@ func BenchmarkPickerFlush(b *testing.B) {
 
 func BenchmarkBuildCandidates_PackedSharedWorktrees(b *testing.B) {
 	root := b.TempDir()
-	repo := initTestRepo(b)
+	repo := filepath.Join(root, "main")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	runGit(b, repo, "init")
+	runGit(b, repo, "config", "user.name", "test")
+	runGit(b, repo, "config", "user.email", "test@example.com")
 	commitAt(b, repo, "1700000300", "packed-worktree")
 	for i := range 32 {
 		runGit(b, repo, "worktree", "add", "--detach", "-q", filepath.Join(root, fmt.Sprintf("worktree-%02d", i)))
 	}
 	runGit(b, repo, "repack", "-ad")
 	runGit(b, repo, "prune-packed")
-	if _, err := gitLastCommitEpochFast(repo); err != nil {
-		b.Fatal(err)
+	if meta := inspectGitMeta(repo, true, true, true, false); meta.epoch != 1700000300 {
+		b.Fatalf("unexpected packed repository metadata: %+v", meta)
 	}
 	for _, jobs := range []int{1, 8} {
 		b.Run(fmt.Sprintf("jobs_%d", jobs), func(b *testing.B) {
@@ -66,7 +72,7 @@ func BenchmarkBuildCandidates_PackedSharedWorktrees(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				candidates, err := buildCandidates(cfg)
-				if err != nil || len(candidates) != 32 {
+				if err != nil || len(candidates) != 33 {
 					b.Fatalf("scan: count=%d, error=%v", len(candidates), err)
 				}
 				for _, c := range candidates {

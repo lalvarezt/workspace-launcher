@@ -56,6 +56,11 @@ func (c *gitEpochCache) load(hash string, read func() (int64, error)) (int64, er
 	if call, ok := c.inflight[hash]; ok {
 		c.mu.Unlock()
 		<-call.done
+		if call.err != nil {
+			// A failed read can be specific to the repository that started it.
+			// Another repository may still have the same commit available.
+			return read()
+		}
 		return call.epoch, call.err
 	}
 	if c.inflight == nil {
@@ -179,13 +184,7 @@ func inspectGitMetaWithKnownDir(dir string, gitIsDir bool, knownGitDir string, w
 				}
 				if hash, resolveErr := resolveHeadHashFromHead(layout, head); resolveErr == nil {
 					meta.headHash = hash
-					var epoch int64
-					var readErr error
-					if meta.isWorktree {
-						epoch, readErr = readCommitEpochWithCache(dir, layout, hash, cache)
-					} else {
-						epoch, readErr = readCommitEpoch(layout, hash)
-					}
+					epoch, readErr := readCommitEpochWithCache(dir, layout, hash, cache)
 					if readErr == nil && epoch > 0 {
 						meta.epoch = epoch
 					}
@@ -199,7 +198,7 @@ func inspectGitMetaWithKnownDir(dir string, gitIsDir bool, knownGitDir string, w
 		}
 	}
 
-	if wantEpoch && meta.epoch <= 0 {
+	if wantEpoch && meta.epoch <= 0 && meta.headHash == "" {
 		if epoch, epochErr := gitLastCommitEpochSlow(dir); epochErr == nil && epoch > 0 {
 			meta.epoch = epoch
 		}
