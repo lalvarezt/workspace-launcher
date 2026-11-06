@@ -368,11 +368,23 @@ func readHeadFile(gitDir string) (string, error) {
 }
 
 func resolveHeadHashFromHead(layout gitLayout, head string) (string, error) {
-	if !strings.HasPrefix(head, "ref: ") {
-		return head, nil
+	// Symbolic branches can point at other symbolic branches. Bound traversal
+	// so a cycle in damaged metadata cannot hang the scan.
+	for range 16 {
+		refName, symbolic := strings.CutPrefix(head, "ref: ")
+		if !symbolic {
+			return head, nil
+		}
+		var err error
+		head, err = readGitRef(layout, strings.TrimSpace(refName))
+		if err != nil {
+			return "", err
+		}
 	}
+	return "", errors.New("too many symbolic Git references")
+}
 
-	refName := strings.TrimSpace(strings.TrimPrefix(head, "ref: "))
+func readGitRef(layout gitLayout, refName string) (string, error) {
 	refPathSuffix := filepath.FromSlash(refName)
 	baseDirs := [...]string{layout.commonDir, layout.gitDir}
 	for i, baseDir := range baseDirs {
