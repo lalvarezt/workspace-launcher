@@ -341,7 +341,6 @@ func describeRepo(cfg config, child childDir, inspect bool) (candidate, error) {
 
 func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 	facts := dirFacts{}
-	languageDetected := false
 
 	file, err := os.Open(dir)
 	if err != nil {
@@ -374,125 +373,104 @@ func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 		}
 	}
 
-	firstBatch := true
-	scannedEntries := 0
-	checkedRemainingMarkers := false
-	for {
-		var names []string
-		var entries []os.DirEntry
-		var readErr error
-		if firstBatch {
-			// Keep type information for markers near the start, avoiding an
-			// extra stat for .git in small repositories.
-			entries, readErr = file.ReadDir(16)
-			var firstNames [16]string
-			names = firstNames[:0]
-			for _, entry := range entries {
-				names = append(names, entry.Name())
-			}
-			firstBatch = false
-		} else {
-			// Large directories usually contain unrelated files. Only .git
-			// needs type information, so avoid allocating a DirEntry per file.
-			names, readErr = file.Readdirnames(256)
-		}
-		for i, name := range names {
-			switch name {
-			case ".git":
+	// Read small directories in one batch. Beyond that, fixed-name probes
+	// bound the work independently of the number of unrelated files.
+	const batchSize = 32
+	entries, readErr := file.ReadDir(batchSize)
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return facts, readErr
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case ".git":
+			if needGit {
 				facts.hasGit = true
-				if entries != nil {
-					facts.gitIsDir = entries[i].IsDir()
-				} else if info, statErr := os.Lstat(filepath.Join(dir, ".git")); statErr == nil {
-					facts.gitIsDir = info.IsDir()
-				}
-				if !facts.gitIsDir {
-					if content, readErr := os.ReadFile(filepath.Join(dir, ".git")); readErr == nil {
-						if gitDir, _, parseErr := parseGitDirFile(dir, content); parseErr == nil {
-							facts.gitDir = gitDir
-						}
-					}
-				}
-			case "go.mod":
-				facts.hasGoMod = true
-			case "Cargo.toml":
-				facts.hasCargoToml = true
-			case "package.json":
-				facts.hasPackageJSON = true
-			case "pyproject.toml":
-				facts.hasPyproject = true
-			case "requirements.txt":
-				facts.hasRequirements = true
-			case "setup.py":
-				facts.hasSetupPy = true
-			case "init.lua":
-				facts.hasInitLua = true
-			case ".luarc.json":
-				facts.hasLuarc = true
-			case "Gemfile":
-				facts.hasGemfile = true
-			case "flake.nix":
-				facts.hasFlakeNix = true
-			case "default.nix":
-				facts.hasDefaultNix = true
+				facts.gitIsDir = entry.IsDir()
 			}
-
-			if !languageDetected && detectLanguage(facts) != "-" {
-				languageDetected = true
-			}
-			if (!needGit || facts.hasGit) && (!needLanguage || languageDetected) {
-				return facts, nil
-			}
+		case "go.mod":
+			facts.hasGoMod = true
+		case "Cargo.toml":
+			facts.hasCargoToml = true
+		case "package.json":
+			facts.hasPackageJSON = true
+		case "pyproject.toml":
+			facts.hasPyproject = true
+		case "requirements.txt":
+			facts.hasRequirements = true
+		case "setup.py":
+			facts.hasSetupPy = true
+		case "init.lua":
+			facts.hasInitLua = true
+		case ".luarc.json":
+			facts.hasLuarc = true
+		case "Gemfile":
+			facts.hasGemfile = true
+		case "flake.nix":
+			facts.hasFlakeNix = true
+		case "default.nix":
+			facts.hasDefaultNix = true
 		}
-
-		if errors.Is(readErr, io.EOF) {
-			return facts, nil
+	}
+	if len(entries) == batchSize && readErr == nil {
+		facts, err = collectRemainingDirFacts(dir, facts, needGit, needLanguage)
+		if err != nil {
+			return facts, err
 		}
-		if readErr != nil {
-			return facts, readErr
-		}
-		scannedEntries += len(names)
-		if !checkedRemainingMarkers && scannedEntries >= 1024 && len(names) == 256 {
-			checkedRemainingMarkers = true
-			// Small repositories benefit from enumeration. For large ones,
-			// fixed-name probes can prove that scanning further adds no facts.
-			if remainingDirMarkersAbsent(dir, facts, needGit, needLanguage) {
-				return facts, nil
+	}
+	if needGit && facts.hasGit && !facts.gitIsDir {
+		if content, readErr := os.ReadFile(filepath.Join(dir, ".git")); readErr == nil {
+			if gitDir, _, parseErr := parseGitDirFile(dir, content); parseErr == nil {
+				facts.gitDir = gitDir
 			}
 		}
 	}
+	return facts, nil
 }
 
-func remainingDirMarkersAbsent(dir string, facts dirFacts, needGit, needLanguage bool) bool {
+func collectRemainingDirFacts(dir string, facts dirFacts, needGit, needLanguage bool) (dirFacts, error) {
 	if needGit && !facts.hasGit {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
-			return false
+		info, err := os.Lstat(filepath.Join(dir, ".git"))
+		if err == nil {
+			facts.hasGit = true
+			facts.gitIsDir = info.IsDir()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return facts, err
 		}
 	}
-	if needLanguage {
-		for _, marker := range [...]struct {
-			name  string
-			found bool
-		}{
-			{"go.mod", facts.hasGoMod},
-			{"Cargo.toml", facts.hasCargoToml},
-			{"package.json", facts.hasPackageJSON},
-			{"pyproject.toml", facts.hasPyproject},
-			{"requirements.txt", facts.hasRequirements},
-			{"setup.py", facts.hasSetupPy},
-			{"init.lua", facts.hasInitLua},
-			{".luarc.json", facts.hasLuarc},
-			{"Gemfile", facts.hasGemfile},
-			{"flake.nix", facts.hasFlakeNix},
-			{"default.nix", facts.hasDefaultNix},
-		} {
-			if !marker.found {
-				if _, err := os.Lstat(filepath.Join(dir, marker.name)); !errors.Is(err, os.ErrNotExist) {
-					return false
-				}
+	if !needLanguage {
+		return facts, nil
+	}
+	// Use detectLanguage's priority even when a lower-priority marker was
+	// encountered first. Lstat also preserves markers that are broken symlinks.
+	for _, marker := range [...]struct {
+		name  string
+		found *bool
+	}{
+		{"go.mod", &facts.hasGoMod},
+		{"Cargo.toml", &facts.hasCargoToml},
+		{"package.json", &facts.hasPackageJSON},
+		{"pyproject.toml", &facts.hasPyproject},
+		{"requirements.txt", &facts.hasRequirements},
+		{"setup.py", &facts.hasSetupPy},
+		{"init.lua", &facts.hasInitLua},
+		{".luarc.json", &facts.hasLuarc},
+		{"Gemfile", &facts.hasGemfile},
+		{"flake.nix", &facts.hasFlakeNix},
+		{"default.nix", &facts.hasDefaultNix},
+	} {
+		if !*marker.found {
+			_, err := os.Lstat(filepath.Join(dir, marker.name))
+			if err == nil {
+				*marker.found = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return facts, err
 			}
 		}
+		if *marker.found {
+			return facts, nil
+		}
 	}
-	return true
+	return facts, nil
 }
 
 func buildRootLabels(roots []string) map[string]string {

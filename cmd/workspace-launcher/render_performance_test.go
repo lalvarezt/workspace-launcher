@@ -124,15 +124,17 @@ func TestRemainingDirMarkersPreservesUnseenEntries(t *testing.T) {
 	for _, marker := range []string{".git", "go.mod", "Cargo.toml", "package.json", "pyproject.toml", "requirements.txt", "setup.py", "init.lua", ".luarc.json", "Gemfile", "flake.nix", "default.nix"} {
 		t.Run(marker, func(t *testing.T) {
 			dir := t.TempDir()
-			if !remainingDirMarkersAbsent(dir, dirFacts{}, true, true) {
-				t.Fatal("empty directory must have no remaining markers")
+			facts, err := collectRemainingDirFacts(dir, dirFacts{}, true, true)
+			if err != nil || facts != (dirFacts{}) {
+				t.Fatalf("empty directory: facts=%+v, error=%v", facts, err)
 			}
 			// Enumeration recognizes the entry even when its target is missing.
 			if err := os.Symlink(filepath.Join(dir, "missing-target"), filepath.Join(dir, marker)); err != nil {
 				t.Fatal(err)
 			}
-			if remainingDirMarkersAbsent(dir, dirFacts{}, true, true) {
-				t.Fatalf("unseen marker %s must prevent early termination", marker)
+			facts, err = collectRemainingDirFacts(dir, facts, true, true)
+			if err != nil || facts == (dirFacts{}) {
+				t.Fatalf("unseen marker %s: facts=%+v, error=%v", marker, facts, err)
 			}
 		})
 	}
@@ -142,8 +144,9 @@ func TestRemainingDirMarkersPreservesUnseenEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if remainingDirMarkersAbsent(dir, dirFacts{hasCargoToml: true}, true, true) {
-		t.Fatal("unseen Go marker must preserve the remaining enumeration")
+	facts, err := collectRemainingDirFacts(dir, dirFacts{hasCargoToml: true}, true, true)
+	if err != nil || detectLanguage(facts) != "Go" {
+		t.Fatalf("unseen Go marker: facts=%+v, error=%v", facts, err)
 	}
 }
 
