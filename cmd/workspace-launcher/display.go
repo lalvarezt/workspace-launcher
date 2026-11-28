@@ -11,104 +11,59 @@ import (
 
 func applyLayoutWidths(cfg *config) {
 	targetNameWidth := max(cfg.nameWidth, nameMinWidth)
+	ageColumnWidth := cfg.ageColumnWidth
+	if ageColumnWidth == 0 {
+		ageColumnWidth = ageWidth
+	}
 
-	langColumnWidth := 0
+	nameWidth := cfg.cols - chromeWidth - ageColumnWidth
+	langColumnWidth, gitColumnWidth, rootLabelWidth := 0, 0, 0
 	if cfg.showLanguage {
 		langColumnWidth = cfg.langColumnWidth
 		if langColumnWidth == 0 {
 			langColumnWidth = langWidth
 		}
+		nameWidth -= langColumnWidth + gapWidth
 	}
-
-	gitColumnWidth := 0
 	if cfg.showGit {
 		gitColumnWidth = cfg.gitColumnWidth
 		if gitColumnWidth == 0 {
 			gitColumnWidth = gitMinWidth
 		}
+		nameWidth -= gitColumnWidth + gapWidth
 	}
-
-	rootLabelWidth := 0
 	if cfg.showRoot {
 		rootLabelWidth = cfg.rootLabelWidth
+		nameWidth -= rootLabelWidth + gapWidth
 	}
 
-	ageColumnWidth := cfg.ageColumnWidth
-	if ageColumnWidth == 0 {
-		ageColumnWidth = ageWidth
-	}
-	ageTwoColumnWidth, ageOneColumnWidth := compactAgeColumnWidths(ageColumnWidth)
-
-	reservedWidth := chromeWidth + ageColumnWidth
-	if cfg.showLanguage {
-		reservedWidth += langColumnWidth + gapWidth
-	}
-	if cfg.showGit {
-		reservedWidth += gitColumnWidth + gapWidth
-	}
-	if cfg.showRoot {
-		reservedWidth += rootLabelWidth + gapWidth
-	}
-
-	nameWidth := cfg.cols - reservedWidth
-	deficit := targetNameWidth - nameWidth
-	if deficit > 0 && cfg.showLanguage {
-		shrink := deficit
-		if maxShrink := langColumnWidth - langMinWidth; maxShrink < shrink {
-			shrink = maxShrink
-		}
+	if nameWidth < targetNameWidth && cfg.showLanguage {
+		shrink := min(targetNameWidth-nameWidth, max(langColumnWidth-langMinWidth, 0))
 		langColumnWidth -= shrink
-		deficit -= shrink
+		nameWidth += shrink
 	}
-	if deficit > 0 {
-		ageColumnWidth = shrinkAgeColumnWidth(ageColumnWidth, ageTwoColumnWidth, ageOneColumnWidth, deficit)
+	if nameWidth < targetNameWidth {
+		twoBlockWidth, oneBlockWidth := compactAgeColumnWidths(ageColumnWidth)
+		shrunkWidth := shrinkAgeColumnWidth(ageColumnWidth, twoBlockWidth, oneBlockWidth, targetNameWidth-nameWidth)
+		nameWidth += ageColumnWidth - shrunkWidth
+		ageColumnWidth = shrunkWidth
 	}
-	if deficit > 0 {
-		reservedWidth = chromeWidth + ageColumnWidth
-		if cfg.showLanguage {
-			reservedWidth += langColumnWidth + gapWidth
-		}
-		if cfg.showGit {
-			reservedWidth += gitColumnWidth + gapWidth
-		}
-		if cfg.showRoot {
-			reservedWidth += rootLabelWidth + gapWidth
-		}
-		nameWidth = cfg.cols - reservedWidth
-		deficit = targetNameWidth - nameWidth
-	}
-	if deficit > 0 && cfg.showGit {
-		shrink := deficit
-		if maxShrink := gitColumnWidth - gitMinWidth; maxShrink < shrink {
-			shrink = maxShrink
-		}
+	if nameWidth < targetNameWidth && cfg.showGit {
+		shrink := min(targetNameWidth-nameWidth, max(gitColumnWidth-gitMinWidth, 0))
 		gitColumnWidth -= shrink
-		deficit -= shrink
+		nameWidth += shrink
 	}
-	if deficit > 0 && cfg.showRoot {
-		shrink := deficit
-		if maxShrink := rootLabelWidth - rootFloorWidth; maxShrink < shrink {
-			shrink = maxShrink
-		}
+	if nameWidth < targetNameWidth && cfg.showRoot {
+		shrink := min(targetNameWidth-nameWidth, max(rootLabelWidth-rootFloorWidth, 0))
 		rootLabelWidth -= shrink
-	}
-
-	reservedWidth = chromeWidth + ageColumnWidth
-	if cfg.showLanguage {
-		reservedWidth += langColumnWidth + gapWidth
-	}
-	if cfg.showGit {
-		reservedWidth += gitColumnWidth + gapWidth
-	}
-	if cfg.showRoot {
-		reservedWidth += rootLabelWidth + gapWidth
+		nameWidth += shrink
 	}
 
 	cfg.ageColumnWidth = ageColumnWidth
 	cfg.langColumnWidth = langColumnWidth
 	cfg.gitColumnWidth = gitColumnWidth
 	cfg.rootLabelWidth = rootLabelWidth
-	cfg.nameWidth = max(cfg.cols-reservedWidth, nameMinWidth)
+	cfg.nameWidth = max(nameWidth, nameMinWidth)
 }
 
 func formatAge(now, epoch int64) string {
@@ -207,17 +162,6 @@ func fitField(text string, width int) string {
 	}
 	trimmed := trimDisplayWidth(text, width-3) + "..."
 	return trimmed + strings.Repeat(" ", width-displayWidth(trimmed))
-}
-
-func fitFieldRight(text string, width int) string {
-	if width <= 0 {
-		return ""
-	}
-	visibleWidth := displayWidth(text)
-	if visibleWidth <= width {
-		return strings.Repeat(" ", width-visibleWidth) + text
-	}
-	return fitField(text, width)
 }
 
 func centerField(text string, width int) string {
@@ -356,12 +300,6 @@ func computeFooterRootWidth(labels map[string]string) int {
 	return longest
 }
 
-func renderAgeFieldStyled(age string, width int, styled bool) string {
-	var b strings.Builder
-	writeAgeFieldStyled(&b, age, width, styled)
-	return b.String()
-}
-
 func writeAgeFieldStyled(b *strings.Builder, age string, width int, styled bool) {
 	if width <= 0 {
 		return
@@ -389,11 +327,12 @@ func writeAgeFieldStyled(b *strings.Builder, age string, width int, styled bool)
 		if candidate == "" {
 			continue
 		}
-		if displayWidth(candidate)+1 <= width {
+		candidateWidth := displayWidth(candidate)
+		if candidateWidth < width {
 			render(candidate, true)
 			return
 		}
-		if displayWidth(candidate) <= width {
+		if candidateWidth == width {
 			render(candidate, false)
 			return
 		}

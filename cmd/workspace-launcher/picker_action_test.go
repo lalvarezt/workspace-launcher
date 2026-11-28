@@ -39,9 +39,10 @@ func TestActionModesCanBeReentered(t *testing.T) {
 	for name, contents := range map[string]string{
 		"action-mode":     actionModeBrowse,
 		"action-request":  "",
-		"action-target":   "/tmp/example",
+		"action-target":   "/example",
 		"action-query":    "initial",
 		"action-position": "1",
+		"move-roots":      "/\troot\n/other\tother\n/example/nested\tnested\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
@@ -53,7 +54,7 @@ func TestActionModesCanBeReentered(t *testing.T) {
 		if err := os.WriteFile(pickerActionPath(state, "action-request"), nil, 0o600); err != nil {
 			t.Fatalf("reset action request: %v", err)
 		}
-		output, err := exec.Command(filepath.Join(dir, "actions.sh"), op, "/tmp/example").CombinedOutput()
+		output, err := exec.Command(filepath.Join(dir, "actions.sh"), op, "/example").CombinedOutput()
 		if err != nil {
 			script, _ := os.ReadFile(filepath.Join(dir, "actions.sh"))
 			t.Fatalf("run %s action: %v\n%s\nscript:\n%s", op, err, output, script)
@@ -121,6 +122,11 @@ func TestActionModesCanBeReentered(t *testing.T) {
 			}
 			if string(input) != item.input {
 				t.Fatalf("%s reference = %q, want %q", item.begin, input, item.input)
+			}
+		} else if item.mode == actionModeMove {
+			destinations, err := os.ReadFile(pickerActionPath(state, "move-candidates"))
+			if err != nil || string(destinations) != "/other\tother\n" {
+				t.Fatalf("move destinations = %q, %v; want only /other", destinations, err)
 			}
 		}
 		assertMode(item.mode)
@@ -410,5 +416,46 @@ func TestRootFilterTreatsBackslashesLiterally(t *testing.T) {
 	output, err := exec.Command(script, rootFile, candidates).CombinedOutput()
 	if err != nil || string(output) != want {
 		t.Fatalf("filtered rows = %q, %v; want %q", output, err, want)
+	}
+}
+
+func TestRootFilterMatchesDirectCandidates(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "filter.sh")
+	rootFile := filepath.Join(dir, "root")
+	candidatesFile := filepath.Join(dir, "candidates")
+	if err := os.WriteFile(script, []byte(buildFilterCandidatesScript()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	candidates := []candidate{
+		{path: "/repos"},
+		{path: "/repos/team "},
+		{path: "/repos/team /workspace"},
+		{path: "/repos-extra/unrelated"},
+	}
+	if err := writeCandidateFile(candidatesFile, candidates); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		root string
+		want int
+	}{
+		{"/", 0},
+		{"/repos", 1},
+		{"/repos/team ", 2},
+	} {
+		if err := os.WriteFile(rootFile, []byte(tc.root), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := serializeCandidate(&candidates[tc.want]) + "\n"
+		output, err := exec.Command(script, rootFile, candidatesFile).CombinedOutput()
+		if err != nil || string(output) != want {
+			t.Fatalf("root %q filtered rows = %q, %v; want %q", tc.root, output, err, want)
+		}
+		for i := range candidates {
+			if got := candidateBelongsToRoot(&candidates[i], tc.root); got != (i == tc.want) {
+				t.Errorf("%q belongs to %q = %v", candidates[i].path, tc.root, got)
+			}
+		}
 	}
 }

@@ -212,7 +212,7 @@ func BenchmarkPickRepoHeadless_EmptyQuery(b *testing.B) {
 			if err != nil {
 				b.Fatalf("pickRepoHeadless returned error: %v", err)
 			}
-			if got.selection == "" {
+			if got.path == "" {
 				b.Fatal("expected a selection")
 			}
 
@@ -247,7 +247,7 @@ func BenchmarkPickRepoHeadless_QueryMatchEarly(b *testing.B) {
 			if err != nil {
 				b.Fatalf("pickRepoHeadless returned error: %v", err)
 			}
-			if got.selection == "" {
+			if got.path == "" {
 				b.Fatal("expected a selection")
 			}
 
@@ -282,7 +282,7 @@ func BenchmarkPickRepoHeadless_QueryMatchLate(b *testing.B) {
 			if err != nil {
 				b.Fatalf("pickRepoHeadless returned error: %v", err)
 			}
-			if got.selection == "" {
+			if got.path == "" {
 				b.Fatal("expected a selection")
 			}
 

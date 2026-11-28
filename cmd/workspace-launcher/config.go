@@ -71,8 +71,8 @@ func parseConfig(args []string) (config, error) {
 				}
 				value = args[i]
 			}
-			if value != recencyMtime && value != recencyGit && value != recencyOpened {
-				return config{}, fmt.Errorf("invalid recency: %s", value)
+			if err := validateRecency(value); err != nil {
+				return config{}, err
 			}
 			cfg.recency = value
 		case arg == "--bash":
@@ -304,13 +304,13 @@ func applyEnvironmentConfig(cfg *config, maxJobs, defaultJobs int) error {
 		cfg.roots = parseRootList(value)
 	}
 	if value := os.Getenv("WORKSPACE_LAUNCHER_JOBS"); value != "" {
-		cfg.jobs = clampJobs(parsePositiveEnvInt("WORKSPACE_LAUNCHER_JOBS", defaultJobs), maxJobs)
+		cfg.jobs = clampJobs(positiveIntOr(value, defaultJobs), maxJobs)
 	}
 	if value := os.Getenv("WORKSPACE_LAUNCHER_RECENCY"); value != "" {
-		cfg.recency = recencyMtime
-		if value == recencyGit || value == recencyOpened {
-			cfg.recency = value
+		if validateRecency(value) != nil {
+			value = recencyMtime
 		}
+		cfg.recency = value
 	}
 	if value, ok := os.LookupEnv("WORKSPACE_LAUNCHER_SHOW_LANGUAGE"); ok {
 		cfg.showLanguage = value != "0"
@@ -408,6 +408,9 @@ func resolveRoots(roots []string) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
+			if hasPickerRecordDelimiter(resolvedRoot) {
+				return nil, fmt.Errorf("root path may not contain a tab or newline: %q", resolvedRoot)
+			}
 			if _, ok := seen[resolvedRoot]; ok {
 				continue
 			}
@@ -458,8 +461,8 @@ func parseRootList(value string) []string {
 }
 
 func resolveColumns() int {
-	if _, ok := os.LookupEnv("COLUMNS"); ok {
-		return parsePositiveEnvInt("COLUMNS", 120)
+	if value, ok := os.LookupEnv("COLUMNS"); ok {
+		return positiveIntOr(value, 120)
 	}
 
 	if cols, err := terminalColumns(int(os.Stdout.Fd())); err == nil && cols > 0 {
@@ -492,11 +495,7 @@ func terminalColumns(fd int) (int, error) {
 	return cols, nil
 }
 
-func parsePositiveEnvInt(key string, fallback int) int {
-	value := os.Getenv(key)
-	if value == "" {
-		return fallback
-	}
+func positiveIntOr(value string, fallback int) int {
 	n, err := strconv.Atoi(value)
 	if err != nil || n < 1 {
 		return fallback

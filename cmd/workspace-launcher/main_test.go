@@ -404,8 +404,8 @@ func TestPickRepoHeadlessSelectsFirstCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pickRepoHeadless returned error: %v", err)
 	}
-	if got.selection != "/tmp/b\tbeta\t\t\tbeta" {
-		t.Fatalf("unexpected selection: %q", got.selection)
+	if got.path != "/tmp/b" {
+		t.Fatalf("unexpected selection: %q", got.path)
 	}
 }
 
@@ -420,8 +420,8 @@ func TestPickRepoHeadlessFiltersByQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pickRepoHeadless returned error: %v", err)
 	}
-	if got.selection != "/tmp/a\talpha\t\t\talpha" {
-		t.Fatalf("unexpected filtered selection: %q", got.selection)
+	if got.path != "/tmp/a" {
+		t.Fatalf("unexpected filtered selection: %q", got.path)
 	}
 }
 
@@ -435,8 +435,8 @@ func TestPickRepoHeadlessMatchesRootField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pickRepoHeadless returned error: %v", err)
 	}
-	if got.selection != "/tmp/archive/api\tapi\t\t\tarchive\tapi" {
-		t.Fatalf("unexpected root selection: %q", got.selection)
+	if got.path != "/tmp/archive/api" {
+		t.Fatalf("unexpected root selection: %q", got.path)
 	}
 }
 
@@ -450,8 +450,8 @@ func TestPickRepoHeadlessMatchesBranchField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pickRepoHeadless returned error: %v", err)
 	}
-	if got.selection != "/tmp/repo\trepo\t\tfeature/worktree-ui\trepo" {
-		t.Fatalf("unexpected branch selection: %q", got.selection)
+	if got.path != "/tmp/repo" {
+		t.Fatalf("unexpected branch selection: %q", got.path)
 	}
 }
 
@@ -644,16 +644,42 @@ func TestRenderCandidatesRootColumn(t *testing.T) {
 	}
 }
 
+func TestPickerRejectsPathDelimiters(t *testing.T) {
+	root := t.TempDir()
+	validName := "valid workspace "
+	for _, name := range []string{validName, "tab\tworkspace", "newline\nworkspace"} {
+		makeDir(t, filepath.Join(root, name), 1700001000, "")
+		if name == validName {
+			continue
+		}
+		if _, err := resolveRoots([]string{filepath.Join(root, name)}); err == nil {
+			t.Errorf("resolveRoots accepted %q", name)
+		}
+		if err := validateNewName(name); err == nil {
+			t.Errorf("validateNewName accepted %q", name)
+		}
+	}
+	candidates, err := buildCandidates(config{roots: []string{root}, jobs: 1, cols: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].path != filepath.Join(root, validName) {
+		t.Fatalf("expected a single candidate with a trailing space, got %+v", candidates)
+	}
+}
+
 func TestParsePickerResult(t *testing.T) {
 	for _, tt := range []struct {
 		name, output string
 		want         pickerResult
 	}{
 		{name: "empty"},
-		{name: "selection only", output: "/tmp/fzf\tentry", want: pickerResult{selection: "/tmp/fzf\tentry"}},
+		{name: "selection only", output: "/tmp/fzf\tentry", want: pickerResult{path: "/tmp/fzf"}},
 		{name: "query only", output: "new-workspace\n", want: pickerResult{query: "new-workspace"}},
-		{name: "empty key", output: "repo\n\n/tmp/fzf\tentry\n", want: pickerResult{query: "repo", selection: "/tmp/fzf\tentry"}},
-		{name: "create key", output: "new-workspace\nctrl-n\n/tmp/fzf\tentry", want: pickerResult{query: "new-workspace", key: "ctrl-n", selection: "/tmp/fzf\tentry"}},
+		{name: "empty key", output: "repo\n\n/tmp/fzf \tentry\n", want: pickerResult{query: "repo", path: "/tmp/fzf "}},
+		{name: "no key", output: "repo\n/tmp/fzf\tentry\n", want: pickerResult{query: "repo", path: "/tmp/fzf"}},
+		{name: "create key", output: "new-workspace\nctrl-n\n/tmp/fzf\tentry", want: pickerResult{query: "new-workspace", key: "ctrl-n", path: "/tmp/fzf"}},
+		{name: "unframed query", output: "\n\nnew-workspace", want: pickerResult{query: "new-workspace"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := parsePickerResult(tt.output); got != tt.want {
@@ -1410,7 +1436,7 @@ func TestResolveSelectionCreatesWorkspace(t *testing.T) {
 				result.createRoot = activeRootAll
 			}
 			if tt.selected {
-				result.selection = serializeCandidate(&candidate{path: filepath.Join(roots[1], "existing")})
+				result.path = filepath.Join(roots[1], "existing")
 			}
 			target, err := resolveSelection(config{roots: roots}, result)
 			want := filepath.Join(roots[tt.wantRoot], result.query)

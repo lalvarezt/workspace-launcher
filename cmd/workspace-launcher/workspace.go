@@ -13,32 +13,20 @@ import (
 func resolveSelection(cfg config, result pickerResult) (string, error) {
 	switch result.key {
 	case "ctrl-e":
-		target, ok := selectedPath(result.selection)
-		if !ok {
+		if result.path == "" {
 			return "", errors.New("no directory selected")
 		}
-		return "", openInEditor(target)
+		return "", openInEditor(result.path)
 	case "ctrl-n":
 		return createWorkspace(cfg, result.query, result.createRoot)
 	case "":
-		if target, ok := selectedPath(result.selection); ok {
-			return target, nil
+		if result.path != "" {
+			return result.path, nil
 		}
-		name := result.query
-		if name == "" {
-			name = result.selection
-		}
-		return createWorkspace(cfg, name, result.createRoot)
+		return createWorkspace(cfg, result.query, result.createRoot)
 	default:
 		return "", fmt.Errorf("unknown key: %s", result.key)
 	}
-}
-
-func selectedPath(selection string) (string, bool) {
-	if !strings.Contains(selection, "\t") {
-		return "", false
-	}
-	return strings.SplitN(selection, "\t", 2)[0], true
 }
 
 func createWorkspace(cfg config, name, currentRoot string) (string, error) {
@@ -66,16 +54,12 @@ func defaultCreateRoot(cfg config) string {
 }
 
 func resolveCreateRoot(cfg config, currentRoot string) (string, error) {
-	if currentRoot == activeRootAll {
-		return defaultCreateRoot(cfg), nil
-	}
-
-	if slices.Contains(cfg.roots, currentRoot) {
+	if currentRoot != "" && slices.Contains(cfg.roots, currentRoot) {
 		return currentRoot, nil
 	}
 
-	if len(cfg.roots) == 1 {
-		return defaultCreateRoot(cfg), nil
+	if root := defaultCreateRoot(cfg); root != "" && (currentRoot == activeRootAll || len(cfg.roots) == 1) {
+		return root, nil
 	}
 
 	return "", errors.New("no active create root selected")
@@ -84,6 +68,9 @@ func resolveCreateRoot(cfg config, currentRoot string) (string, error) {
 func validateNewName(name string) error {
 	if name == "" {
 		return errors.New("empty query")
+	}
+	if hasPickerRecordDelimiter(name) {
+		return errors.New("new directory name cannot contain a tab or newline")
 	}
 	if strings.ContainsRune(name, filepath.Separator) {
 		return errors.New("new directory name cannot contain '/'")

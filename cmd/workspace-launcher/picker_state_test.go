@@ -36,6 +36,53 @@ func TestPickerStateSupportsLongTemporaryDirectory(t *testing.T) {
 	}
 }
 
+func TestPickerReadsExactConfiguredRoot(t *testing.T) {
+	cfg := config{roots: []string{"/repos/first", "/repos/team "}}
+	state := pickerState{rootFile: filepath.Join(t.TempDir(), "root")}
+	if err := os.WriteFile(state.rootFile, []byte(cfg.roots[1]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readActivePickerRoot(state.rootFile, cfg); got != cfg.roots[1] {
+		t.Errorf("active root = %q, want %q", got, cfg.roots[1])
+	}
+	if got := readPickerCreateRoot(cfg, state); got != cfg.roots[1] {
+		t.Errorf("create root = %q, want %q", got, cfg.roots[1])
+	}
+	if err := os.WriteFile(state.rootFile, []byte("/repos/team"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readActivePickerRoot(state.rootFile, cfg); got != activeRootAll {
+		t.Errorf("active root for unknown root = %q, want %q", got, activeRootAll)
+	}
+	if got := readPickerCreateRoot(cfg, state); got != cfg.roots[0] {
+		t.Errorf("create root for unknown root = %q, want %q", got, cfg.roots[0])
+	}
+}
+
+func TestPickerRefreshRetainsRowsWhenPublishFails(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "fresh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(root, "old")
+	runtime := pickerRuntime{
+		cfg:        config{roots: []string{root}},
+		state:      pickerState{candidatesFile: t.TempDir()},
+		candidates: []candidate{{path: oldPath}},
+		generation: 3,
+	}
+	if err := runtime.refreshRoot(activeRootAll, nil, nil); err == nil {
+		t.Fatal("refresh unexpectedly replaced a directory with the candidate file")
+	}
+	if len(runtime.candidates) != 1 || runtime.candidates[0].path != oldPath {
+		t.Fatalf("candidate rows changed after publication failed: %#v", runtime.candidates)
+	}
+	if runtime.generation != 3 {
+		t.Fatalf("dirty-check generation changed after publication failed: %d", runtime.generation)
+	}
+}
+
 func TestPickerRefreshPreservesRenamedWorkspaceHistory(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root := t.TempDir()

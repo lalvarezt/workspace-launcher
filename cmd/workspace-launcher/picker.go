@@ -70,7 +70,7 @@ func pickRepo(cfg config, fzfPath string, candidates []candidate) (result picker
 	waitErr := cmd.Wait()
 	if waitErr == nil || isPickerAbort(waitErr) {
 		if created, readErr := os.ReadFile(pickerActionPath(state, "created-path")); readErr == nil && len(created) > 0 {
-			return pickerResult{selection: string(created) + "\t"}, nil
+			return pickerResult{path: string(created)}, nil
 		}
 	}
 	if isPickerAbort(waitErr) {
@@ -230,17 +230,17 @@ func baseFzfArgs(cfg config, state pickerState) []string {
 		"--bind=load:transform("+actionFile+" footer)",
 		"--bind=resize:execute-silent("+actionFile+" resize)",
 		"--bind=result:transform("+actionFile+" result)",
-		"--bind=enter:transform("+actionFile+" enter {1})",
-		"--bind=esc:transform("+actionFile+" escape {1})",
-		"--bind=ctrl-e:transform("+actionFile+" edit {1})",
-		"--bind=ctrl-n:transform("+actionFile+" create {1})",
-		"--bind=alt-x:transform("+actionFile+" menu {1})",
-		"--bind=alt-r:transform("+actionFile+" begin-rename {1})",
-		"--bind=alt-m:transform("+actionFile+" begin-move {1})",
-		"--bind=alt-d:transform("+actionFile+" begin-delete {1})",
-		"--bind=ctrl-y:transform("+actionFile+" confirm {1})",
-		"--bind=ctrl-r:transform("+actionFile+" root {1})",
-		"--bind=f5:transform("+actionFile+" refresh {1})",
+		"--bind=enter:transform("+actionFile+" enter {s1})",
+		"--bind=esc:transform("+actionFile+" escape {s1})",
+		"--bind=ctrl-e:transform("+actionFile+" edit {s1})",
+		"--bind=ctrl-n:transform("+actionFile+" create {s1})",
+		"--bind=alt-x:transform("+actionFile+" menu {s1})",
+		"--bind=alt-r:transform("+actionFile+" begin-rename {s1})",
+		"--bind=alt-m:transform("+actionFile+" begin-move {s1})",
+		"--bind=alt-d:transform("+actionFile+" begin-delete {s1})",
+		"--bind=ctrl-y:transform("+actionFile+" confirm {s1})",
+		"--bind=ctrl-r:transform("+actionFile+" root {s1})",
+		"--bind=f5:transform("+actionFile+" refresh {s1})",
 	)
 
 	if state.listenSocket != "" {
@@ -337,7 +337,7 @@ func pickRepoHeadless(cfg config, candidates []candidate) (pickerResult, error) 
 	for i := range candidates {
 		cand := &candidates[i]
 		if query == "" || strings.Contains(candidateSearchText(cand), query) {
-			return pickerResult{selection: serializeCandidate(cand), createRoot: defaultCreateRoot(cfg)}, nil
+			return pickerResult{path: cand.path, createRoot: defaultCreateRoot(cfg)}, nil
 		}
 	}
 	return pickerResult{}, exitCodeError{code: 1}
@@ -611,7 +611,7 @@ submit_action() {
 	b.WriteString("    if [ \"$mode\" = menu ]; then\n")
 	fmt.Fprintf(&b, "      locked_target=$(cat %s)\n", shellSingleQuote(targetFile))
 	fmt.Fprintf(&b, "      if [ -f %s ]; then\n", shellSingleQuote(pickerActionPath(state, "move-roots")))
-	fmt.Fprintf(&b, "        WORKSPACE_LAUNCHER_MOVE_TARGET=\"$locked_target\" awk -F '\\t' 'BEGIN { target = ENVIRON[\"WORKSPACE_LAUNCHER_MOVE_TARGET\"]; parent = target; sub(/\\/[^/]*$/, \"\", parent) } $1 != parent && $1 != target && index($1, target \"/\") != 1 { print }' %s > \"$move_file\"\n", shellSingleQuote(pickerActionPath(state, "move-roots")))
+	fmt.Fprintf(&b, "        WORKSPACE_LAUNCHER_MOVE_TARGET=\"$locked_target\" awk -F '\\t' 'BEGIN { target = ENVIRON[\"WORKSPACE_LAUNCHER_MOVE_TARGET\"]; parent = target; sub(/\\/[^/]*$/, \"\", parent); if (parent == \"\") parent = \"/\" } $1 != parent && $1 != target && index($1, target \"/\") != 1 { print }' %s > \"$move_file\"\n", shellSingleQuote(pickerActionPath(state, "move-roots")))
 	b.WriteString("      else : > \"$move_file\"; fi\n")
 	b.WriteString("      write_file move \"$mode_file\"\n")
 	fmt.Fprintf(&b, "      if [ -s \"$move_file\" ]; then write_file %s \"$footer_file\"; else write_file %s \"$footer_file\"; fi\n", shellSingleQuote(lifecycleMoveFooter()), shellSingleQuote("Move: no other configured roots | Esc back"))
@@ -708,7 +708,9 @@ func buildFilterCandidatesScript() string {
 	b.WriteString("  cat \"$candidates_file\"\n")
 	b.WriteString("  exit 0\n")
 	b.WriteString("fi\n")
-	b.WriteString("WORKSPACE_LAUNCHER_FILTER_ROOT=\"$active_root\" awk -F '\\t' 'BEGIN { root = ENVIRON[\"WORKSPACE_LAUNCHER_FILTER_ROOT\"] } index($1, root \"/\") == 1 || $1 == root { print }' \"$candidates_file\"\n")
+	// The scanner lists direct children, including when configured roots overlap.
+	// Match their parent so the visible rows and the runtime's refresh agree.
+	b.WriteString("WORKSPACE_LAUNCHER_FILTER_ROOT=\"$active_root\" awk -F '\\t' 'BEGIN { root = ENVIRON[\"WORKSPACE_LAUNCHER_FILTER_ROOT\"]; prefix = root == \"/\" ? root : root \"/\" } index($1, prefix) == 1 && substr($1, length(prefix) + 1) ~ /^[^/]+$/ { print }' \"$candidates_file\"\n")
 	return b.String()
 }
 
@@ -717,21 +719,22 @@ func shellSingleQuote(value string) string {
 }
 
 func readPickerCreateRoot(cfg config, state pickerState) string {
-	if state.rootFile == "" {
-		return defaultCreateRoot(cfg)
-	}
-	content, err := os.ReadFile(state.rootFile)
-	if err != nil {
-		return defaultCreateRoot(cfg)
-	}
-	root := strings.TrimSpace(string(content))
-	if root == activeRootAll {
-		return activeRootAll
-	}
-	if slices.Contains(cfg.roots, root) {
+	if root := readConfiguredPickerRoot(state.rootFile, cfg.roots); root != "" {
 		return root
 	}
 	return defaultCreateRoot(cfg)
+}
+
+func readConfiguredPickerRoot(path string, roots []string) string {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	root := string(content)
+	if root == activeRootAll || slices.Contains(roots, root) {
+		return root
+	}
+	return ""
 }
 
 func parsePickerResult(result string) pickerResult {
@@ -742,25 +745,33 @@ func parsePickerResult(result string) pickerResult {
 
 	lines := strings.Split(result, "\n")
 	if len(lines) == 1 {
-		if strings.Contains(lines[0], "\t") {
-			return pickerResult{selection: lines[0]}
+		if path := pickerRowPath(lines[0]); path != "" {
+			return pickerResult{path: path}
 		}
 		return pickerResult{query: lines[0]}
 	}
 
 	parsed := pickerResult{query: lines[0]}
 	lines = lines[1:]
-	if len(lines) == 0 {
-		return parsed
-	}
 	if lines[0] == "" || isPickerKey(lines[0]) {
 		parsed.key = lines[0]
 		lines = lines[1:]
 	}
 	if len(lines) > 0 {
-		parsed.selection = lines[0]
+		parsed.path = pickerRowPath(lines[0])
+		if parsed.path == "" && parsed.query == "" && parsed.key == "" {
+			parsed.query = lines[0]
+		}
 	}
 	return parsed
+}
+
+func pickerRowPath(row string) string {
+	path, _, found := strings.Cut(row, "\t")
+	if !found {
+		return ""
+	}
+	return path
 }
 
 func isPickerKey(key string) bool {

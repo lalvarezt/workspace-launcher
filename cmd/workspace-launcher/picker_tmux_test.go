@@ -354,7 +354,7 @@ func TestTmuxMoveRestoresSelection(t *testing.T) {
 
 func TestTmuxMoveRetry(t *testing.T) {
 	conflict := t.TempDir()
-	destination := filepath.Join(t.TempDir(), "team's + (projects)")
+	destination := filepath.Join(t.TempDir(), "team's + (projects) ")
 	if err := os.Mkdir(destination, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +539,10 @@ func TestTmuxCreateErrorsCanBeCorrected(t *testing.T) {
 }
 
 func TestTmuxCreateInActiveRoot(t *testing.T) {
-	destination := t.TempDir()
+	destination := filepath.Join(t.TempDir(), "destination ")
+	if err := os.Mkdir(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	picker := newTmuxPicker(t, destination)
 	// All roots -> fixture root -> destination.
 	picker.key(t, "C-r")

@@ -33,9 +33,8 @@ func BenchmarkLaunchFzf(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				selected, ok := selectedPath(result.selection)
-				if !ok || selected != filepath.Join(root, "repo-0999") {
-					b.Fatalf("unexpected fzf selection: %q", result.selection)
+				if result.path != filepath.Join(root, "repo-0999") {
+					b.Fatalf("unexpected fzf selection: %q", result.path)
 				}
 				benchPickerSink = result
 			}

@@ -35,6 +35,8 @@ type dirtyJob struct {
 	path string
 }
 
+// The runtime loop owns the mutable picker state. Git workers receive jobs by
+// value and send results back to the loop.
 type pickerRuntime struct {
 	cfg            config
 	state          pickerState
@@ -45,7 +47,6 @@ type pickerRuntime struct {
 	renderedCols   int
 	layoutDetails  []repoDetails
 
-	mu           sync.RWMutex
 	ctx          context.Context
 	cancel       context.CancelFunc
 	done         chan struct{}
@@ -126,6 +127,14 @@ func (r *pickerRuntime) loop() {
 			if finished.generation != r.generation {
 				continue
 			}
+			// Workers finish sending before publishing completion. Apply queued
+			// rows before the footer tells the user that the batch is ready.
+			for len(updates) > 0 {
+				update := <-updates
+				if update.generation == r.generation && r.applyDirtyUpdate(update) {
+					pendingFlush = true
+				}
+			}
 			if pendingFlush {
 				err := r.flushCandidates("Git status ready")
 				r.recordError(err)
@@ -152,8 +161,7 @@ func (r *pickerRuntime) loop() {
 					r.startDirtyStatus(updates, done, true)
 					pendingFlush = false
 				}
-				if r.consumeRefreshRequest() {
-					r.refreshActiveRoot(updates, done)
+				if r.consumeRefreshRequest() && r.refreshActiveRoot(updates, done) == nil {
 					pendingFlush = false
 				}
 			}
@@ -185,16 +193,13 @@ func (r *pickerRuntime) startDirtyStatus(updates chan<- dirtyUpdate, done chan<-
 	r.generation++
 	generation := r.generation
 
-	if r.cfg.gitDirty && r.cfg.deferGitDirty {
-		if refreshRows && r.markPending(r.activeRoot) {
-			r.recordError(r.flushCandidates())
-		}
-		r.recordError(r.setFooter("Checking git status"))
-	}
-
 	if !r.cfg.gitDirty || !r.cfg.deferGitDirty {
 		return
 	}
+	if refreshRows && r.markPending(r.activeRoot) {
+		r.recordError(r.flushCandidates())
+	}
+	r.recordError(r.setFooter("Checking git status"))
 
 	jobs := r.dirtyJobsForRoot(r.activeRoot)
 	statusCtx, cancel := context.WithCancel(r.ctx)
@@ -266,8 +271,6 @@ func runDirtyStatus(ctx context.Context, jobs int, generation uint64, entries []
 }
 
 func (r *pickerRuntime) applyDirtyUpdate(update dirtyUpdate) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.candidateIndex == nil {
 		r.candidateIndex = make(map[string]int, len(r.candidates))
 		for i := range r.candidates {
@@ -291,7 +294,7 @@ func (r *pickerRuntime) applyDirtyUpdate(update dirtyUpdate) bool {
 	return true
 }
 
-// Called with r.mu held. Only status updates change rows between refreshes.
+// Only status updates change rows between refreshes.
 func (r *pickerRuntime) markRowChanged(i int) {
 	if len(r.changedRows) != len(r.candidates) {
 		r.changedRows = make([]bool, len(r.candidates))
@@ -300,8 +303,6 @@ func (r *pickerRuntime) markRowChanged(i int) {
 }
 
 func (r *pickerRuntime) markPending(root string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	changed := false
 	for i := range r.candidates {
 		if !candidateBelongsToRoot(&r.candidates[i], root) || r.candidates[i].detail == nil || !r.candidates[i].detail.git.present {
@@ -320,8 +321,6 @@ func (r *pickerRuntime) markPending(root string) bool {
 }
 
 func (r *pickerRuntime) dirtyJobsForRoot(root string) []dirtyJob {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 	jobs := make([]dirtyJob, 0, len(r.candidates))
 	for i := range r.candidates {
 		candidate := &r.candidates[i]
@@ -333,7 +332,6 @@ func (r *pickerRuntime) dirtyJobsForRoot(root string) []dirtyJob {
 }
 
 func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
-	r.mu.Lock()
 	recomputeLayout := r.renderedWidths == [5]int{} || r.renderedCols != r.cfg.cols || len(r.layoutDetails) != len(r.candidates)
 	if len(r.layoutDetails) != len(r.candidates) {
 		r.layoutDetails = make([]repoDetails, len(r.candidates))
@@ -371,28 +369,17 @@ func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 	}
 	widths := [5]int{cfg.nameWidth, cfg.ageColumnWidth, cfg.langColumnWidth, cfg.gitColumnWidth, cfg.rootLabelWidth}
 	layoutChanged := widths != r.renderedWidths
-	snapshot := make([]candidate, len(r.candidates))
 	for i := range r.candidates {
-		if layoutChanged {
-			detail := r.candidates[i].detail
-			if detail == nil {
-				detail = &repoDetails{}
-			}
-			snapshot[i] = renderCandidate(cfg, detail)
-		} else if i < len(r.changedRows) && r.changedRows[i] {
-			// Candidate details must not point into the reusable layout buffer.
-			snapshot[i] = renderCandidate(cfg, r.candidates[i].detail)
-		} else {
-			snapshot[i] = r.candidates[i]
+		detail := r.candidates[i].detail
+		if detail != nil && (layoutChanged || i < len(r.changedRows) && r.changedRows[i]) {
+			r.candidates[i] = renderCandidate(cfg, detail)
 		}
 	}
-	r.candidates = snapshot
 	r.renderedWidths = widths
 	r.renderedCols = cfg.cols
 	clear(r.changedRows)
-	r.mu.Unlock()
 
-	if err := writeCandidateFileAtomic(r.state.candidatesFile, snapshot); err != nil {
+	if err := writeCandidateFileAtomic(r.state.candidatesFile, r.candidates); err != nil {
 		return err
 	}
 	if r.modalActive() {
@@ -415,31 +402,26 @@ func (r *pickerRuntime) flushCandidates(footerStatus ...string) error {
 		}
 		return r.sendAction(r.footerAction())
 	}
-	err := r.sendAction(action)
+	return r.sendAction(action)
+}
+
+func (r *pickerRuntime) refreshActiveRoot(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
+	err := r.refreshRoot(r.activeRoot, updates, done)
+	r.recordError(err)
 	return err
-}
-
-func (r *pickerRuntime) refreshActiveRoot(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) {
-	r.recordError(r.refreshActiveRootWithResult(updates, done))
-}
-
-func (r *pickerRuntime) refreshActiveRootWithResult(updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
-	return r.refreshRoot(r.activeRoot, updates, done)
 }
 
 func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, done chan<- dirtyBatchDone) error {
 	r.recordError(r.setFooter("Refreshing workspaces"))
-	r.stopDirtyStatus()
-	r.generation++
 
 	// Mutations and other launcher processes can change pins and visit times.
 	// Keep the last readable history if a concurrent update is unavailable.
+	scanCfg := r.cfg
 	if state, err := loadWorkspaceState(); err == nil {
-		r.cfg.state = state
+		scanCfg.state = state
 	} else {
 		r.recordError(fmt.Errorf("reload workspace history: %w", err))
 	}
-	scanCfg := r.cfg
 	if root != activeRootAll {
 		scanCfg.roots = []string{root}
 	}
@@ -448,10 +430,7 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 		return errors.Join(err, r.setFooter("Refresh failed"))
 	}
 
-	r.mu.Lock()
-	if root == activeRootAll {
-		r.candidates = fresh
-	} else {
+	if root != activeRootAll {
 		merged := make([]candidate, 0, len(r.candidates)+len(fresh))
 		for i := range r.candidates {
 			candidate := &r.candidates[i]
@@ -466,29 +445,26 @@ func (r *pickerRuntime) refreshRoot(root string, updates chan<- dirtyUpdate, don
 				details[i] = *merged[i].detail
 			}
 		}
-		r.candidates = renderCandidates(r.cfg, details)
+		fresh = renderCandidates(scanCfg, details)
 	}
-	sortCandidates(r.candidates)
+	sortCandidates(fresh)
+	if err := writeCandidateFileAtomic(r.state.candidatesFile, fresh); err != nil {
+		return errors.Join(err, r.setFooter("Refresh failed"))
+	}
+
+	r.cfg.state = scanCfg.state
+	r.candidates = fresh
 	// Refresh can add, remove, and reorder candidates. Flushes preserve order.
 	r.candidateIndex = nil
 	r.changedRows = nil
 	r.renderedWidths = [5]int{}
 	r.layoutDetails = nil
-	snapshot := make([]candidate, len(r.candidates))
-	copy(snapshot, r.candidates)
-	r.mu.Unlock()
-
-	if err := writeCandidateFileAtomic(r.state.candidatesFile, snapshot); err != nil {
-		return errors.Join(err, r.setFooter("Refresh failed"))
-	}
 	if !r.modalActive() {
-		if err := r.sendAction(r.reloadAction()); err != nil {
-			return err
-		}
+		err = r.sendAction(r.reloadAction())
 	}
 
 	r.startDirtyStatus(updates, done, false)
-	return nil
+	return err
 }
 
 func (r *pickerRuntime) consumeRefreshRequest() bool {
@@ -714,11 +690,15 @@ func (r *pickerRuntime) submitLifecycleAction(updates chan<- dirtyUpdate, done c
 	)
 	switch mode {
 	case actionModeRename:
-		newPath, mutateErr = lifecycleRename(r.cfg, r.actionTarget, strings.TrimSpace(input))
+		name := input
+		if !hasPickerRecordDelimiter(name) {
+			name = strings.TrimSpace(name)
+		}
+		newPath, mutateErr = lifecycleRename(r.cfg, r.actionTarget, name)
 		changed = newPath != ""
 		message = "Renamed workspace"
 	case actionModeMove:
-		newPath, mutateErr = lifecycleMove(r.cfg, r.actionTarget, strings.TrimSpace(input))
+		newPath, mutateErr = lifecycleMove(r.cfg, r.actionTarget, input)
 		changed = newPath != ""
 		message = "Moved workspace"
 	case actionModeDelete:
@@ -805,8 +785,7 @@ func (r *pickerRuntime) setFooter(status string) error {
 	if err := r.writeFooter(status); err != nil {
 		return err
 	}
-	err := r.sendAction(r.footerAction())
-	return err
+	return r.sendAction(r.footerAction())
 }
 
 func (r *pickerRuntime) writeFooter(status string) error {
@@ -880,15 +859,8 @@ func postFzfActionOnce(ctx context.Context, socketPath, action string) error {
 	// transport afterward has no buffered application data to commit.
 	defer func() { _ = conn.Close() }()
 
-	closed := make(chan struct{})
-	defer close(closed)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-closed:
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	var request strings.Builder
 	request.Grow(len(action) + 128)
@@ -926,11 +898,8 @@ func writeCandidateFileAtomic(path string, candidates []candidate) error {
 }
 
 func readActivePickerRoot(path string, cfg config) string {
-	content, err := os.ReadFile(path)
-	if err == nil {
-		if root := strings.TrimSpace(string(content)); root != "" {
-			return root
-		}
+	if root := readConfiguredPickerRoot(path, cfg.roots); root != "" {
+		return root
 	}
 	if len(cfg.roots) == 1 {
 		return cfg.roots[0]
@@ -950,5 +919,5 @@ func candidateBelongsToRoot(candidate *candidate, root string) bool {
 	}
 	cleanRoot := filepath.Clean(root)
 	cleanPath := filepath.Clean(candidate.path)
-	return cleanPath == cleanRoot || strings.HasPrefix(cleanPath, cleanRoot+string(os.PathSeparator))
+	return cleanPath != cleanRoot && filepath.Dir(cleanPath) == cleanRoot
 }

@@ -215,7 +215,9 @@ func TestDirtyUpdateIndexSurvivesFlushAndRefresh(t *testing.T) {
 	}
 	for _, activeRoot := range []string{root, activeRootAll} {
 		r.activeRoot = activeRoot
-		r.refreshActiveRoot(make(chan dirtyUpdate, 1), make(chan dirtyBatchDone, 1))
+		if err := r.refreshActiveRoot(make(chan dirtyUpdate, 1), make(chan dirtyBatchDone, 1)); err != nil {
+			t.Fatal(err)
+		}
 		if r.applyDirtyUpdate(dirtyUpdate{path: filepath.Join(root, "a")}) {
 			t.Fatal("removed candidate still indexed")
 		}

@@ -132,7 +132,7 @@ func buildFixture(cfg config) (created int, skipped int, err error) {
 	for i := 0; i < cfg.count; i++ {
 		archetype, gitMode := selectArchetype(i)
 		dir := expectedDir(cfg.root, i, archetype, gitMode)
-		epoch := st.startEpoch + int64(i*73)
+		epoch := st.startEpoch + int64(i)*73
 
 		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
 			skipped++
@@ -141,28 +141,7 @@ func buildFixture(cfg config) (created int, skipped int, err error) {
 			return created, skipped, statErr
 		}
 
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return created, skipped, err
-		}
-		if err := createFiles(dir, archetype, i); err != nil {
-			return created, skipped, err
-		}
-
-		switch gitMode {
-		case "clean":
-			if err := initGitRepo(dir, i, epoch, false); err != nil {
-				return created, skipped, err
-			}
-		case "dirty":
-			if err := initGitRepo(dir, i, epoch, true); err != nil {
-				return created, skipped, err
-			}
-		case "none":
-		default:
-			return created, skipped, fmt.Errorf("unknown git mode: %s", gitMode)
-		}
-
-		if err := setMTime(dir, epoch); err != nil {
+		if err := createFixtureDir(dir, archetype, gitMode, i, epoch); err != nil {
 			return created, skipped, err
 		}
 		created++
@@ -175,6 +154,40 @@ func buildFixture(cfg config) (created int, skipped int, err error) {
 		return created, skipped, err
 	}
 	return created, skipped, nil
+}
+
+func createFixtureDir(dest, archetype, gitMode string, index int, epoch int64) (err error) {
+	// Publish the directory only after its files, Git data, and timestamps are ready.
+	staging, err := os.MkdirTemp(filepath.Dir(dest), ".bench-workspace-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(staging); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove fixture staging directory: %w", cleanupErr))
+		}
+	}()
+
+	dir := filepath.Join(staging, filepath.Base(dest))
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return err
+	}
+	if err := createFiles(dir, archetype, index); err != nil {
+		return err
+	}
+	switch gitMode {
+	case "clean", "dirty":
+		if err := initGitRepo(dir, index, epoch, gitMode == "dirty"); err != nil {
+			return err
+		}
+	case "none":
+	default:
+		return fmt.Errorf("unknown git mode: %s", gitMode)
+	}
+	if err := setMTime(dir, epoch); err != nil {
+		return err
+	}
+	return os.Rename(dir, dest)
 }
 
 func prepareRoot(cfg config) (state, error) {
@@ -272,7 +285,7 @@ func inferStartEpoch(cfg config) (int64, error) {
 			}
 			return 0, err
 		}
-		return info.ModTime().Unix() - int64(i*73), nil
+		return info.ModTime().Unix() - int64(i)*73, nil
 	}
 	return time.Now().Unix(), nil
 }

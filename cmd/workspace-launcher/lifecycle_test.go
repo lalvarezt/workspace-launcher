@@ -150,6 +150,28 @@ func TestLifecycleRelocationRejectsExistingDestination(t *testing.T) {
 	}
 }
 
+func TestLifecycleMovePreservesWhitespaceInConfiguredRoot(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "source")
+	target := filepath.Join(root, "workspace")
+	plain := filepath.Join(base, "destination")
+	spaced := plain + " "
+	for _, path := range []string{target, plain, spaced} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config{roots: []string{root, plain, spaced}}
+	want := filepath.Join(spaced, "workspace")
+	if got, err := lifecycleMove(cfg, target, spaced); err != nil || got != want {
+		t.Fatalf("move = %q, %v, want %q", got, err, want)
+	}
+}
+
 func TestLifecycleRejectsNestedWorktrees(t *testing.T) {
 	for _, layout := range []string{"main repository", "linked checkout", "bare repository"} {
 		for _, operation := range []string{"rename", "move", "delete"} {
@@ -204,6 +226,20 @@ func TestLifecycleRejectsNestedWorktrees(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestLifecycleRejectsLinkedCheckoutInsideBareRepository(t *testing.T) {
+	root := t.TempDir()
+	repo := initTestRepo(t)
+	commitAt(t, repo, "1700000000", "initial")
+	bare := filepath.Join(root, "workspace")
+	runGit(t, root, "clone", "--bare", repo, bare)
+	checkout := filepath.Join(bare, "nested")
+	runGit(t, repo, "worktree", "add", "--detach", checkout)
+	if got, err := lifecycleRename(config{roots: []string{root}}, bare, "renamed"); err == nil || got != "" {
+		t.Fatalf("renamed a bare repository containing a linked checkout: %q, %v", got, err)
+	}
+	runGit(t, checkout, "status", "--porcelain")
 }
 
 func TestLifecycleRelocatesNestedRepositoryWithSubmodule(t *testing.T) {

@@ -28,6 +28,9 @@ func buildCandidates(cfg config) ([]candidate, error) {
 			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 				continue
 			}
+			if hasPickerRecordDelimiter(entry.Name()) {
+				continue
+			}
 			path := filepath.Join(root, entry.Name())
 			statePath := ""
 			if stateRoot != "" {
@@ -132,10 +135,6 @@ func compactRepoDetails(details []repoDetails) []repoDetails {
 		}
 	}
 	return out
-}
-
-func inspectRepo(cfg config, child childDir, inspect bool) (repoDetails, error) {
-	return inspectRepoWithCache(cfg, child, inspect, nil)
 }
 
 func inspectRepoWithCache(cfg config, child childDir, inspect bool, epochCache *gitEpochCache) (repoDetails, error) {
@@ -307,36 +306,6 @@ func candidateDisplayCapacity(cfg config, columnCount int, styled bool) int {
 		capacity += 96
 	}
 	return capacity
-}
-
-func describeRepo(cfg config, child childDir, inspect bool) (candidate, error) {
-	detail, err := inspectRepo(cfg, child, inspect)
-	if err != nil {
-		return candidate{}, err
-	}
-	if cfg.cols == 0 {
-		if cfg.ageColumnWidth == 0 {
-			cfg.ageColumnWidth = ageWidth
-		}
-		metaWidth := cfg.ageColumnWidth
-		if cfg.showLanguage {
-			if cfg.langColumnWidth == 0 {
-				cfg.langColumnWidth = langWidth
-			}
-			metaWidth += cfg.langColumnWidth + gapWidth
-		}
-		if cfg.showGit {
-			if cfg.gitColumnWidth == 0 {
-				cfg.gitColumnWidth = computeGitColumnWidth([]repoDetails{detail})
-			}
-			metaWidth += cfg.gitColumnWidth + gapWidth
-		}
-		cfg.cols = cfg.nameWidth + chromeWidth + metaWidth
-		if cfg.showRoot {
-			cfg.cols += cfg.rootLabelWidth + gapWidth
-		}
-	}
-	return renderCandidates(cfg, []repoDetails{detail})[0], nil
 }
 
 func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {

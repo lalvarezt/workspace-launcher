@@ -49,11 +49,12 @@ func resolveFzf() (string, error) {
 	}
 	exePath, err := os.Executable()
 	if err == nil {
-		exePath, _ = filepath.EvalSymlinks(exePath)
-		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(exePath), ".."))
-		candidate := filepath.Join(repoRoot, "bin", "fzf")
-		if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().Perm()&0o111 != 0 {
-			return candidate, nil
+		if resolved, resolveErr := filepath.EvalSymlinks(exePath); resolveErr == nil {
+			exePath = resolved
+		}
+		candidate := filepath.Join(filepath.Dir(exePath), "..", "bin", "fzf")
+		if path, lookupErr := exec.LookPath(candidate); lookupErr == nil {
+			return path, nil
 		}
 	}
 	path, err := exec.LookPath("fzf")

@@ -81,12 +81,9 @@ func run() error {
 	}
 
 	target, err := resolveSelection(cfg, result)
-	if result.key == "ctrl-e" {
-		var exitErr exitCodeError
-		if errors.As(err, &exitErr) && exitErr.code == 0 && !cfg.headlessBench {
-			if selected, ok := selectedPath(result.selection); ok {
-				recordWorkspaceVisit(selected, time.Now().UnixNano())
-			}
+	if result.key == "ctrl-e" && !cfg.headlessBench {
+		if exitErr, ok := errors.AsType[exitCodeError](err); ok && exitErr.code == 0 {
+			recordWorkspaceVisit(result.path, time.Now().UnixNano())
 		}
 	}
 	if err != nil {

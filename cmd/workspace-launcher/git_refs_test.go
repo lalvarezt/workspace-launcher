@@ -41,3 +41,28 @@ func TestResolveHeadHashRejectsSymbolicCycle(t *testing.T) {
 		t.Fatalf("symbolic cycle: hash=%q, error=%v", hash, err)
 	}
 }
+
+func TestInspectGitMetaLinkedWorktreeOfSubmodule(t *testing.T) {
+	source := initTestRepo(t)
+	const epoch = 1700000300
+	commitAt(t, source, "1700000300", "initial")
+	superproject := initTestRepo(t)
+	runGit(t, superproject, "-c", "protocol.file.allow=always", "submodule", "add", "--", source, "sub")
+	submodule := filepath.Join(superproject, "sub")
+	worktree := filepath.Join(t.TempDir(), "linked")
+	runGit(t, submodule, "worktree", "add", "--detach", worktree)
+	runGit(t, submodule, "worktree", "lock", worktree)
+
+	for _, wantRefDetails := range []bool{false, true} {
+		meta := inspectGitMeta(worktree, false, wantRefDetails, wantRefDetails, false)
+		if !meta.isWorktree || meta.isSubmodule || !meta.isLocked {
+			t.Fatalf("linked worktree metadata = %+v, want locked worktree", meta)
+		}
+		if wantRefDetails && meta.epoch != epoch {
+			t.Fatalf("linked worktree epoch = %d, want %d", meta.epoch, epoch)
+		}
+	}
+	if meta := inspectGitMeta(submodule, false, true, true, false); !meta.isSubmodule || meta.isWorktree || meta.isLocked {
+		t.Fatalf("submodule metadata = %+v, want submodule", meta)
+	}
+}

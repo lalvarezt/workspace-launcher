@@ -136,7 +136,7 @@ install_from_release() {
     return 1
   fi
 
-  install_alias
+  install_alias || return
 
   printf 'Installed workspace-launcher and wl to %s from release %s\n' "$bin_dir" "$tag"
 }
@@ -153,8 +153,8 @@ install_from_go() {
     module_ref="$tag"
   fi
 
-  GOBIN="$bin_dir" go install "github.com/lalvarezt/workspace-launcher/cmd/workspace-launcher@$module_ref"
-  install_alias
+  GOBIN="$bin_dir" go install "github.com/lalvarezt/workspace-launcher/cmd/workspace-launcher@$module_ref" || return
+  install_alias || return
 
   printf 'Installed workspace-launcher and wl to %s via go install (%s)\n' "$bin_dir" "$module_ref"
 }

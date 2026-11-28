@@ -55,9 +55,8 @@ func lifecycleErrorFooter(message string) string {
 }
 
 func lifecycleIsWithin(parent, path string) bool {
-	parent = filepath.Clean(parent)
-	path = filepath.Clean(path)
-	return path == parent || strings.HasPrefix(path, parent+string(os.PathSeparator))
+	relative, err := filepath.Rel(parent, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func lifecycleRootForTarget(cfg config, target string) (string, error) {
@@ -65,7 +64,7 @@ func lifecycleRootForTarget(cfg config, target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	protectedRoots := make([]string, 0, len(cfg.roots))
+	var containingRoot string
 	for _, root := range cfg.roots {
 		cleanRoot, rootErr := filepath.EvalSymlinks(root)
 		if rootErr == nil {
@@ -76,24 +75,20 @@ func lifecycleRootForTarget(cfg config, target string) (string, error) {
 		if rootErr != nil {
 			continue
 		}
-		protectedRoots = append(protectedRoots, filepath.Clean(cleanRoot))
-	}
-	// Check every configured root before looking for the containing parent. A
-	// nested root is still protected even when it is also a child of another
-	// configured root. Ancestors of configured roots are protected as well,
-	// because mutating one would invalidate the nested root.
-	for _, cleanRoot := range protectedRoots {
+		// Keep checking after finding a containing root. Any configured root
+		// equal to or inside the target protects it from mutation.
 		if cleanTarget == cleanRoot {
 			return "", errors.New("cannot mutate a configured root directory")
 		}
 		if lifecycleIsWithin(cleanTarget, cleanRoot) {
 			return "", errors.New("cannot mutate a workspace containing a configured root")
 		}
-	}
-	for _, cleanRoot := range protectedRoots {
 		if filepath.Dir(cleanTarget) == cleanRoot {
-			return cleanRoot, nil
+			containingRoot = cleanRoot
 		}
+	}
+	if containingRoot != "" {
+		return containingRoot, nil
 	}
 	return "", errors.New("workspace is outside the configured roots")
 }
@@ -134,12 +129,18 @@ func validateLifecycleTarget(cfg config, target string) (string, error) {
 }
 
 func validateLifecycleGitTree(target string) error {
+	bareGitDirs := make(map[string]struct{})
 	return filepath.WalkDir(target, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("inspect workspace contents: %w", err)
 		}
-		// Bare repositories have no .git entry. HEAD sorts before the object
-		// database, so recognizing it also avoids walking every Git object.
+		if entry.IsDir() && entry.Name() == "objects" {
+			if _, ok := bareGitDirs[filepath.Dir(path)]; ok {
+				return filepath.SkipDir
+			}
+		}
+		// HEAD sorts before objects. Skip the object database and continue
+		// checking siblings, which can contain another checkout.
 		if entry.Name() == "HEAD" && entry.Type().IsRegular() {
 			gitDir := filepath.Dir(path)
 			for _, name := range []string{"objects", "refs"} {
@@ -157,7 +158,8 @@ func validateLifecycleGitTree(target string) error {
 			if err := validateLifecycleGitWorktrees(gitDir); err != nil {
 				return err
 			}
-			return filepath.SkipDir
+			bareGitDirs[gitDir] = struct{}{}
+			return nil
 		}
 		if entry.Name() != ".git" {
 			return nil
@@ -221,25 +223,22 @@ func lifecycleRename(cfg config, target, name string) (string, error) {
 	if filepath.Clean(newPath) == filepath.Clean(target) {
 		return "", errors.New("new name is unchanged")
 	}
-	if _, err := os.Lstat(newPath); err == nil {
-		return "", fmt.Errorf("destination already exists: %s", newPath)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("inspect rename destination: %w", err)
-	}
-	if err := os.Rename(target, newPath); err != nil {
-		return "", fmt.Errorf("rename workspace: %w", err)
-	}
-	if err := updateWorkspaceIdentity(target, newPath); err != nil {
-		return newPath, fmt.Errorf("rename succeeded but history update failed: %w", err)
-	}
-	return newPath, nil
+	return relocateWorkspace(target, newPath, "rename")
 }
 
 func lifecycleDestination(cfg config, input string) (string, error) {
-	input = strings.TrimSpace(input)
-	if input == "" {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
 		return "", errors.New("empty move destination")
 	}
+	destination, err := resolveLifecycleDestination(cfg, input)
+	if err != nil && trimmed != input {
+		return resolveLifecycleDestination(cfg, trimmed)
+	}
+	return destination, err
+}
+
+func resolveLifecycleDestination(cfg config, input string) (string, error) {
 	input = expandHome(input)
 	if !filepath.IsAbs(input) {
 		base := cfg.cwd
@@ -303,16 +302,17 @@ func lifecycleMove(cfg config, target, destination string) (string, error) {
 		return "", errors.New("workspace is already in that root")
 	}
 	newPath := filepath.Join(destination, filepath.Base(target))
-	if _, err := os.Lstat(newPath); err == nil {
+	return relocateWorkspace(target, newPath, "move")
+}
+
+func relocateWorkspace(target, newPath, operation string) (string, error) {
+	if err := renameWorkspaceNoReplace(target, newPath); errors.Is(err, os.ErrExist) {
 		return "", fmt.Errorf("destination already exists: %s", newPath)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("inspect move destination: %w", err)
-	}
-	if err := os.Rename(target, newPath); err != nil {
-		return "", fmt.Errorf("move workspace: %w", err)
+	} else if err != nil {
+		return "", fmt.Errorf("%s workspace: %w", operation, &os.LinkError{Op: "rename", Old: target, New: newPath, Err: err})
 	}
 	if err := updateWorkspaceIdentity(target, newPath); err != nil {
-		return newPath, fmt.Errorf("move succeeded but history update failed: %w", err)
+		return newPath, fmt.Errorf("%s succeeded but history update failed: %w", operation, err)
 	}
 	return newPath, nil
 }

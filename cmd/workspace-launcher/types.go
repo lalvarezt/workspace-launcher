@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	activeRootAll      = "__workspace_launcher_all__"
@@ -130,8 +133,13 @@ type candidate struct {
 type pickerResult struct {
 	query      string
 	key        string
-	selection  string
+	path       string
 	createRoot string
+}
+
+// A picker row uses tabs for fields and a newline after each candidate.
+func hasPickerRecordDelimiter(value string) bool {
+	return strings.ContainsAny(value, "\t\n")
 }
 
 type repoDetails struct {

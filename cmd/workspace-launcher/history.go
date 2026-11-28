@@ -49,7 +49,7 @@ func readWorkspaceState(path string) (workspaceState, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := make(workspaceState)
+	var state workspaceState
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -132,9 +132,8 @@ func recordWorkspaceVisit(path string, opened int64) {
 	}
 }
 
+// Lifecycle passes absolute paths resolved before the filesystem change.
 func updateWorkspaceIdentity(from, to string) error {
-	from = canonicalWorkspacePath(from)
-	to = canonicalWorkspacePath(to)
 	return updateWorkspaceState(func(state workspaceState) {
 		fromEntry, found := state[from]
 		toEntry := state[to]
@@ -151,27 +150,31 @@ func updateWorkspaceIdentity(from, to string) error {
 	})
 }
 
+// Lifecycle passes the absolute path resolved before deletion.
 func removeWorkspaceIdentity(path string) error {
-	path = canonicalWorkspacePath(path)
 	return updateWorkspaceState(func(state workspaceState) {
 		delete(state, path)
 	})
 }
 
 func manageWorkspaceState(cfg config) error {
-	target := canonicalWorkspacePath(cfg.stateTarget)
-	if cfg.stateAction == "--pin" {
+	var target string
+	switch cfg.stateAction {
+	case "--pin":
 		var err error
 		target, err = resolveRoot(cfg.stateTarget)
 		if err != nil {
 			return err
 		}
+	case "--unpin":
+		target = canonicalWorkspacePath(cfg.stateTarget)
 	}
 	return updateWorkspaceState(func(state workspaceState) {
 		if cfg.stateAction == "--clear-history" {
 			for path, entry := range state {
 				if entry.Pinned {
-					state[path] = workspaceEntry{Pinned: true}
+					entry.LastOpened = 0
+					state[path] = entry
 				} else {
 					delete(state, path)
 				}

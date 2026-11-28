@@ -230,6 +230,7 @@ func classifyLinkedGitDir(gitDir string, isWorktree bool) (bool, bool) {
 	cleanGitDir := filepath.Clean(gitDir)
 	separator := string(filepath.Separator)
 	gitComponent := separator + ".git"
+	submodulePath := strings.HasPrefix(cleanGitDir, ".git"+separator+"modules"+separator)
 	for searchEnd := len(cleanGitDir); searchEnd > 0; {
 		markerIndex := strings.LastIndex(cleanGitDir[:searchEnd], gitComponent)
 		if markerIndex < 0 {
@@ -237,36 +238,22 @@ func classifyLinkedGitDir(gitDir string, isWorktree bool) (bool, bool) {
 		}
 		componentEnd := markerIndex + len(gitComponent)
 		if componentEnd == len(cleanGitDir) || strings.HasPrefix(cleanGitDir[componentEnd:], separator) {
-			if componentEnd < len(cleanGitDir) && strings.HasPrefix(cleanGitDir[componentEnd+len(separator):], "modules"+separator) {
-				return true, false
-			}
+			submodulePath = strings.HasPrefix(cleanGitDir[componentEnd:], separator+"modules"+separator)
 			break
 		}
 		searchEnd = markerIndex + len(gitComponent) - 1
 	}
-	if strings.HasPrefix(cleanGitDir, ".git"+separator) && strings.HasPrefix(strings.TrimPrefix(cleanGitDir, ".git"+separator), "modules"+separator) {
-		return true, false
+	if submodulePath {
+		// A linked worktree of a submodule is stored below the submodule's
+		// Git directory. The worktree's commondir points back to that store.
+		if _, err := os.Stat(filepath.Join(gitDir, "commondir")); err != nil {
+			return true, false
+		}
 	}
 	if _, err := os.Stat(filepath.Join(gitDir, "locked")); err == nil {
 		return false, true
 	}
 	return false, false
-}
-
-func gitLastCommitEpochFast(dir string) (int64, error) {
-	layout, err := resolveGitLayout(dir)
-	if err == nil {
-		head, headErr := readHeadFile(layout.gitDir)
-		if headErr == nil {
-			headHash, resolveErr := resolveHeadHashFromHead(layout, head)
-			if resolveErr == nil {
-				if epoch, readErr := readCommitEpoch(layout, headHash); readErr == nil && epoch > 0 {
-					return epoch, nil
-				}
-			}
-		}
-	}
-	return gitLastCommitEpochSlow(dir)
 }
 
 func gitLastCommitEpochSlow(dir string) (int64, error) {
