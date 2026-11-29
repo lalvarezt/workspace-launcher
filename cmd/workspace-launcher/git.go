@@ -447,7 +447,7 @@ func lookupPackedRef(layout gitLayout, refName string) (string, error) {
 }
 
 func lookupPackedRefFile(path, refName string) (string, error) {
-	file, err := os.Open(path)
+	file, err := openMetadataFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -502,7 +502,7 @@ func readCommitEpoch(layout gitLayout, hash string) (int64, error) {
 
 func readCommitEpochFromObjects(objectDir, hash string) (int64, error) {
 	objectPath := filepath.Join(objectDir, hash[:2], hash[2:])
-	file, err := os.Open(objectPath)
+	file, err := openMetadataFile(objectPath)
 	if err != nil {
 		return 0, err
 	}
@@ -646,7 +646,7 @@ func releasePackedRefsReader(reader *bufio.Reader) {
 }
 
 func readTrimmedSmallFile(path string) (string, error) {
-	file, err := os.Open(path)
+	file, err := openMetadataFile(path)
 	if err != nil {
 		return "", err
 	}

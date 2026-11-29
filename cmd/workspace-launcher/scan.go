@@ -311,7 +311,7 @@ func candidateDisplayCapacity(cfg config, columnCount int, styled bool) int {
 func collectDirFacts(dir string, needGit, needLanguage bool) (dirFacts, error) {
 	facts := dirFacts{}
 
-	file, err := os.Open(dir)
+	file, err := openMetadataFile(dir)
 	if err != nil {
 		return facts, err
 	}
