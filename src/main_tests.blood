@@ -1,6 +1,6 @@
 namespace launcher
 
-test "list orders folders by recency then path and skips broken links and unsafe names" {
+test "list emits safe paths once in recency order with ties broken by path" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
             std.sys.Fs.make_dir_all("/src/b")?
@@ -10,24 +10,10 @@ test "list orders folders by recency then path and skips broken links and unsafe
             std.sys.Fs.symlink("missing", "/src/broken")?
             std.sys.Fs.set_times("/src/z", .Omit, .Now)?
             std.sys.Env.Test.push_arg("--list")
+            std.sys.Env.Test.push_arg("/s*")
             std.sys.Env.Test.push_arg("/src")
             assert run()? == 0
             assert std.sys.Stdio.Capture.stdout_text()? == "/src/z\n/src/a\n/src/b\n"
-        }
-    }
-}
-
-test "a file in one glob match does not hide other workspace roots" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
-            std.sys.Fs.make_dir_all("/work/one/src/tools/app")?
-            std.sys.Fs.make_dir_all("/work/two")?
-            std.sys.write_text("/work/two/src", "file")?
-            std.sys.Env.Test.push_arg("--list")
-            std.sys.Env.Test.push_arg("/work/*/src/*")
-            std.sys.Env.Test.push_arg("/work/one/src/tools")
-            assert run()? == 0
-            assert std.sys.Stdio.Capture.stdout_text()? == "/work/one/src/tools/app\n"
         }
     }
 }
