@@ -1,0 +1,63 @@
+namespace launcher
+
+@derive(Copy, Eq, cli.Command)
+priv enum Mode {
+    @cli.Command(flag: true, help: "Print matching paths without opening the picker")
+    List
+    @cli.Command(flag: true, help: "Print the Bash integration")
+    Bash
+    @cli.Command(flag: true, help: "Print the Zsh integration")
+    Zsh
+    @cli.Command(flag: true, help: "Print the Fish integration")
+    Fish
+}
+
+@derive(cli.Command)
+@cli.Command(
+    name: "workspace-launcher", version: "v2.5.0",
+    about: "Switch to a direct child of a workspace root.",
+    after_help: "Type to filter. Ctrl-R switches roots. F5 rescans folders. Enter opens the selection. Escape cancels."
+)
+priv struct Options {
+    @cli.Command(exclusive: true)
+    priv mode: Option<Mode> = .None
+
+    @cli.Command(help: "Bind Ctrl-G in the selected shell integration")
+    priv bindings: bool = false
+
+    @cli.Command(short: "q", value_name: "TEXT", help: "Search folder names, branches and root labels")
+    priv query: str = ""
+
+    @cli.Command(negatable: true, env: "WORKSPACE_LAUNCHER_SHOW_GIT", help: "Show and search Git branches")
+    priv git: bool = true
+
+    @cli.Command(negatable: true, env: "WORKSPACE_LAUNCHER_SHOW_LANGUAGE", help: "Show project languages")
+    priv language: bool = true
+
+    @cli.Command(positional: true, value_name: "ROOT", help: "Directory or quoted glob. Defaults to WORKSPACE_LAUNCHER_ROOT or ~/git-repos.")
+    priv roots: Vec<str> = []
+}
+
+// Paths are line-delimited on stdout and appear in the terminal unchanged.
+priv fn safe_text(s: str) -> bool {
+    !terminal.has_term_hazard(s)
+}
+
+priv fn configure(mut opts: Options) needs { std.sys.Env } fails { cli.Usage } {
+    if opts.bindings {
+        fail cli.refuse("error: --bindings requires --bash, --zsh or --fish")
+    }
+    if !safe_text(opts.query) {
+        fail cli.refuse("error: a query cannot contain control characters")
+    }
+    if opts.roots.is_empty() {
+        let paths = std.sys.Env.var("WORKSPACE_LAUNCHER_ROOT") ?? ""
+        if paths.is_empty() { opts.roots.push("~/git-repos") }
+        else { opts.roots = std.path.split_paths(paths) }
+    }
+    for path in opts.roots {
+        if path.is_empty() || !safe_text(path) {
+            fail cli.refuse("error: expected a nonempty directory path without control characters")
+        }
+    }
+}

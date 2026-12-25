@@ -1,0 +1,153 @@
+namespace launcher
+
+priv const GOLD: u8 = 222
+priv const TEAL: u8 = 109
+priv const MUTED: u8 = 245
+priv const EDGE: u8 = 60
+
+priv fn ink(index: u8) -> terminal.Style {
+    terminal.style_fg(terminal.palette(index))
+}
+
+priv fn panel(mut g: terminal.Grid, top: u64, height: u64, title: str, accent: u8) {
+    terminal.draw_box(mut g, terminal.rect(0, top, g.cols, height), .Rounded, ink(EDGE))
+    let label = ui.tokens.fit(title, g.cols - 4, .Right)
+    let x = (g.cols - std.text.str_width(label) - 2) / 2
+    let _ = terminal.put_str(mut g, x, top, " $label ", ink(accent))
+}
+
+priv fn language_color(name: str) -> u8 {
+    match name {
+        "Blood" => 210,
+        "Go" => 81,
+        "Rust" | "Zig" => 209,
+        "Python" => 221,
+        "Lua" | "Nix" => 111,
+        "Node" => 114,
+        "Ruby" => 203,
+        _ => MUTED,
+    }
+}
+
+priv fn draw_row(mut g: terminal.Grid, y: u64, row: Workspace, roots: [Root], l: Layout, now: std.time.Timestamp, active: bool) {
+    let x: u64 = if l.boxed { 1 } else { 0 }
+    let style = if active { terminal.style_full(terminal.palette(255), terminal.palette(236), terminal.ATTR_BOLD) }
+    else { terminal.default_style() }
+    if active { terminal.clear_rect(mut g, terminal.rect(x, y, l.width - 2 * x, 1), style) }
+    if l.width == 1 {
+        let _ = terminal.put_str_fit(mut g, x, y, l.width, row.name, style, .Right)
+        return
+    }
+    let pen = style
+    pen.fg = terminal.palette(GOLD)
+    if active { let _ = terminal.put_str(mut g, x, y, "▌", pen) }
+    x += 1
+    if l.root > 0 {
+        pen.fg = terminal.palette(MUTED)
+        let _ = terminal.put_str_fit(mut g, x, y, l.root - 1, roots[row.root].label, pen, .Right)
+        x += l.root
+    }
+    let name_width = if l.age || l.language + l.git > 0 { l.name - 1 } else { l.name }
+    let marker: u64 = if (l.root > 0 || row.current) && name_width >= 3 { 2 } else { 0 }
+    if row.current && marker > 0 {
+        pen.fg = terminal.palette(GOLD)
+        let _ = terminal.put_str(mut g, x, y, "*", pen)
+    }
+    let _ = terminal.put_str_fit(mut g, x + marker, y, name_width - marker, row.name, style, .Right)
+    x += l.name
+    if l.language > 0 {
+        pen.fg = terminal.palette(language_color(row.language))
+        let lang = if row.language == "-" { "-" } else { "● ${row.language}" }
+        let _ = terminal.put_str_fit(mut g, x, y, l.language, lang, pen, .Right)
+        x += l.language
+    }
+    if l.git > 0 {
+        pen.fg = terminal.palette(TEAL)
+        let icon = if row.head.worktree { "↳" } else { "⎇" }
+        let branch = if row.head.label.is_empty() { "-" } else { "$icon ${row.head.label}" }
+        let _ = terminal.put_str_fit(mut g, x, y, l.git - 1, branch, pen, .Right)
+        x += l.git
+    }
+    if l.age {
+        pen.fg = terminal.palette(MUTED)
+        let _ = terminal.put_str(mut g, x, y, age(now, row.modified), pen)
+    }
+}
+
+priv fn visible_rows(mut p: Picker, l: Layout) needs { std.sys.Fs } {
+    p.table.clamp(p.hits.len(), l.height)
+    if l.language == 0 { return }
+    let (first, end) = p.table.visible_bounds(p.hits.len(), l.height)
+    for i in first..end {
+        let index = p.hits[i].index
+        if p.rows[index].language.is_empty() {
+            let name = language(p.rows[index].path)
+            p.rows[index].language = move name
+        }
+    }
+}
+
+priv fn footer(mut g: terminal.Grid, p: Picker, l: Layout) {
+    let y = g.rows - 1
+    let x: u64 = 1
+    if l.badge > 0 {
+        let root = if p.active_root is .Some(i) { p.roots[i].label } else { ALL_ROOTS }
+        let text = ui.tokens.fit(root, l.badge - 2, .Right)
+        let offset = (l.badge - std.text.str_width(text)) / 2
+        let badge = terminal.style_fg_bg(terminal.palette(235), terminal.palette(151))
+        terminal.clear_rect(mut g, terminal.rect(x, y, l.badge, 1), badge)
+        let _ = terminal.put_str(mut g, x + offset, y, text, badge)
+        x += l.badge + 2
+    }
+    let room = g.cols - x - 1
+    if !p.notice.is_empty() {
+        let _ = terminal.put_str_fit(mut g, x, y, room, p.notice, ink(GOLD), .Right)
+        return
+    }
+    let keys = if l.badge > 0 {
+        if room >= 65 { "↑↓ move   Enter open   Ctrl-R switch root   F5 refresh   Esc quit" }
+        else if room >= 53 { "↑↓ move   Enter open   Ctrl-R root   F5 refresh   Esc" }
+        else if room >= 30 { "Enter open   Ctrl-R root   Esc" }
+        else if room >= 17 { "Ctrl-R root   Esc" }
+        else { "Ctrl-R root" }
+    } else if room >= 64 {
+        "↑↓ move   Enter open   Ctrl-U clear left   F5 refresh   Esc quit"
+    } else if room >= 39 {
+        "↑↓ move   Enter open   F5 refresh   Esc"
+    } else {
+        "↑↓ move   Enter open   Esc"
+    }
+    let _ = terminal.put_str_fit(mut g, x, y, room, keys, ink(TEAL), .Right)
+}
+
+priv fn draw(mut g: terminal.Grid, p: Picker, l: Layout, now: std.time.Timestamp) {
+    terminal.clear(mut g)
+    let count = p.hits.len()
+    let total = folder_count(p)
+    let inset: u64 = if l.boxed { 2 } else { 0 }
+    let query_y: u64 = if l.boxed { 1 } else { 0 }
+    let first: u64 = if l.boxed { 4 } else { 1 }
+    if l.boxed {
+        panel(mut g, 0, 3, "Search", GOLD)
+        let title = if count == total { "Folders ($count)" } else { "Folders ($count / $total)" }
+        panel(mut g, 3, l.height + 2, title, TEAL)
+        footer(mut g, p, l)
+    }
+    let width = l.width - 2 * inset
+    let (text, cursor) = query_view(p.query, width)
+    if p.query.is_empty() {
+        let _ = terminal.put_str_fit(mut g, inset, query_y, width, "Type to filter", ink(MUTED), .Right)
+    } else {
+        let _ = terminal.put_str_fit(mut g, inset, query_y, width, text, terminal.default_style(), .Right)
+    }
+    terminal.set_cursor(mut g, cursor + inset, query_y, true)
+    if count == 0 && l.height > 0 {
+        let empty = if total == 0 { "No folders" } else { "No matches" }
+        let _ = terminal.put_str_fit(mut g, inset, first, width, empty, ink(MUTED), .Right)
+    }
+    let (start, end) = p.table.visible_bounds(count, l.height)
+    for pos in start..end {
+        let index = p.hits[pos].index
+        draw_row(mut g, first + pos - start, p.rows[index], p.roots, l, now, pos == p.table.selected)
+    }
+}

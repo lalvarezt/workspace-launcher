@@ -1,0 +1,52 @@
+namespace launcher
+
+priv struct Head {
+    priv label: str = ""
+    priv worktree: bool = false
+}
+
+priv fn read_head(path: str) -> Head needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    // The folder itself must be a checkout. Full discovery walks parents
+    // and resolves the common repository and config for every worktree.
+    let dot = std.path.join(path, ".git")
+    let kind = std.sys.Fs.stat(dot)?.kind
+    let dir = match kind {
+        .Dir => dot,
+        .File => {
+            let link = std.sys.Fs.read_regular_bounded_nofollow(dot, 4096)?
+            let target = std.text.strip_prefix((link.to_str() ?? "").trim(), "gitdir: ") ?? ""
+            if target.is_empty() || !safe_text(target) { return Head {} }
+            std.path.join(path, target)
+        },
+        .Symlink | .Other => return Head {},
+    }
+    let head = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, "HEAD"), 4096)?
+    let raw = head.view_of()
+    let reference = git.refs.parse_loose_ref(.Sha1, raw) ?? git.refs.parse_loose_ref(.Sha256, raw)?
+    let label = match reference {
+        .Direct(oid) => oid.short_hex(7),
+        .Symbolic(target) => {
+            let name = std.text.strip_prefix(target, "refs/heads/") ?? std.text.strip_prefix(target, "refs/") ?? ""
+            if safe_text(name) { name } else { "" }
+        },
+    }
+    Head { label, worktree: kind == .File && dir.contains("/worktrees/") }
+}
+
+// Called once per visible workspace per scan. Fixed probes avoid listing
+// or descending into a large project just to identify its language.
+priv fn language(path: str) -> str needs { std.sys.Fs } {
+    for marker in [
+        ("package.blood", "Blood"), ("workspace.blood", "Blood"),
+        ("go.mod", "Go"), ("Cargo.toml", "Rust"), ("build.zig", "Zig"),
+        ("package.json", "Node"), ("pyproject.toml", "Python"),
+        ("requirements.txt", "Python"), ("setup.py", "Python"),
+        ("init.lua", "Lua"), (".luarc.json", "Lua"), ("Gemfile", "Ruby"),
+        ("flake.nix", "Nix"), ("default.nix", "Nix"),
+    ] {
+        if std.sys.Fs.exists(std.path.join(path, marker.0)) ?? false {
+            return marker.1.clone()
+        }
+    }
+    "-"
+}

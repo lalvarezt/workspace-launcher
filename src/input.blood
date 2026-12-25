@@ -1,0 +1,59 @@
+namespace launcher
+
+@derive(Copy, Eq)
+priv enum Action {
+    Ignore, Changed, Accept, Cancel, Move(i64), Page(i64), NextRoot, Refresh, Redraw
+}
+
+priv const F5: u32 = ui.tokens.KEY_F1 + 4
+priv const QUERY_LIMIT: u64 = 4096
+
+// Blood normalizes control keys and extended keyboard reports.
+// Keep launcher shortcuts here and let the single-line editor handle edits.
+priv fn key_action(mut query: tui.TextInputState, code: u32, mods: u8) -> Action {
+    // A second Escape (including the start of a cursor report) is Alt-Esc.
+    if code == ui.tokens.KEY_ESCAPE { return .Cancel }
+    let key = tui.KeyEvent { code, mods }
+    if mods == terminal.MOD_CTRL {
+        match code {
+            'c' | 'g' => return .Cancel,
+            'j' | 'm' => return .Accept,
+            'p' => return .Move(-1),
+            'n' => return .Move(1),
+            'l' => return .Redraw,
+            'r' => return .NextRoot,
+            'b' => key = tui.KeyEvent { code: ui.tokens.KEY_LEFT },
+            'f' => key = tui.KeyEvent { code: ui.tokens.KEY_RIGHT },
+            'h' => key = tui.KeyEvent { code: ui.tokens.KEY_BACKSPACE },
+            'd' => {
+                if query.is_empty() { return .Cancel }
+                key = tui.KeyEvent { code: ui.tokens.KEY_DELETE }
+            },
+            _ => (),
+        }
+    } else if mods == 0 {
+        match code {
+            ui.tokens.KEY_UP => return .Move(-1),
+            ui.tokens.KEY_DOWN | ui.tokens.KEY_TAB => return .Move(1),
+            ui.tokens.KEY_PAGE_UP => return .Page(-1),
+            ui.tokens.KEY_PAGE_DOWN => return .Page(1),
+            _ if code == F5 => return .Refresh,
+            _ => (),
+        }
+    } else if mods == terminal.MOD_SHIFT && code == ui.tokens.KEY_TAB {
+        return .Move(-1)
+    }
+    match query.handle_key(key) {
+        .None => .Ignore,
+        .Changed => .Changed,
+        .Submit => .Accept,
+        .Cancel => .Cancel,
+    }
+}
+
+priv fn paste(mut query: tui.TextInputState, bytes: [u8]) -> Action {
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let room = QUERY_LIMIT.saturating_sub(query.text().len())
+    let end = text.floor_char_boundary(std.num.min(text.len(), room))
+    if end > 0 && query.paste(text[0..end]) { .Changed } else { .Ignore }
+}

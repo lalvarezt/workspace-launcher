@@ -1,0 +1,58 @@
+namespace launcher
+
+priv fn run() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.sys.Clock }
+    fails { cli.Usage, std.sys.IoError } {
+    let opts = cli.try_parse_env_as<Options>("", "")?
+    if opts.mode is .Some(mode) && mode != .List {
+        let exe = std.sys.Process.self_path()?
+        std.sys.Stdio.write_out(integration(mode, opts.bindings, exe))?
+        return 0
+    }
+
+    configure(mut opts)?
+    if opts.mode is .Some(.List) {
+        let (roots, rows) = scan(opts.roots, opts.git && !opts.query.trim().is_empty())?
+        let index = Search {}
+        let hits = search(mut index, rows, roots, opts.query)
+        let out = ""
+        for hit in hits {
+            out.push(rows[hit.index].path)
+            out.push("\n")
+        }
+        std.sys.Stdio.write_out(out)?
+    } else {
+        let path = pick(opts)?
+        if path.is_empty() { return 130 }
+        std.sys.Stdio.write_out("$path\n")?
+    }
+    0
+}
+
+priv fn io_message(kind: std.sys.IoKind, path: str) -> str {
+    if path == "/dev/tty" {
+        return "a controlling terminal is required (use --list for noninteractive output)"
+    }
+    let reason = kind.message()
+    if path.is_empty() || !safe_text(path) { return reason }
+    "$path: $reason"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run() catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("workspace-launcher: ${io_message(kind, path)}")
+                1
+            },
+            usage => {
+                if usage.code != 0 {
+                    let clean = std.bytes.Bytes.new()
+                    terminal.push_sanitized(mut clean, usage.message, true)
+                    usage.message = std.bytes.Bytes.into_str_lossy(move clean)
+                }
+                cli.report(move usage)
+            },
+        }
+    }
+}

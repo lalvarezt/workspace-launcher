@@ -1,0 +1,23 @@
+namespace launcher
+
+priv struct Search {
+    priv matcher: fuzzy.Matcher = fuzzy.Matcher.new(.Insensitive)
+    priv lines: Vec<str> = []
+}
+
+priv fn search(mut index: Search, rows: [Workspace], roots: [Root], query: str) -> Vec<fuzzy.Ranked> {
+    // An empty search keeps the scan's recency order.
+    if query.trim().is_empty() {
+        return [fuzzy.Ranked { index: i, score: 0 } for i in 0..rows.len()]
+    }
+    if index.lines.is_empty() {
+        index.lines.reserve(rows.len())
+        for row in rows {
+            let line = row.name.clone()
+            if !row.head.label.is_empty() { line.push(" ${row.head.label}") }
+            line.push(" ${roots[row.root].label}")
+            index.lines.push(move line)
+        }
+    }
+    index.matcher.rank_lines(query, index.lines, 0, .Fuzzy)
+}

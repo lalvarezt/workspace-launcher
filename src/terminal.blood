@@ -1,0 +1,71 @@
+namespace launcher
+
+// Blood decodes cursor position replies as Unknown. Only the starting
+// column matters for deciding whether the shell left a visible prompt.
+priv const CSI: str = "${std.text.from_scalar(terminal.KEY_ESCAPE)}["
+priv const CURSOR_UP: str = "${CSI}A"
+priv const REPORT_CURSOR_POSITION: str = "${CSI}6n"
+priv const BRACKETED_PASTE: u64 = 2004
+priv const MODE_RESET: u8 = 2
+priv const REPORT_PASTE_MODE: str = "${CSI}?${BRACKETED_PASTE}$$p"
+priv const CURSOR_WAIT_NS: u64 = 40000000
+priv const RESIZE_POLL_NS: u64 = 200000000
+
+// ECMA-48 CHA uses a one-based column, as reported by CPR.
+priv fn cursor_horizontal_absolute(column: u64) -> str {
+    "${CSI}${column}G"
+}
+
+priv fn prompt_column(bytes: [u8]) -> u64 {
+    let report = std.text.from_utf8_slice(bytes) ?? ""
+    if !report.starts_with(CSI) || !report.ends_with("R") { return 0 }
+    let sep = report.find(";") ?? 0
+    if sep <= CSI.len() || (std.num.parse_u64(report[CSI.len()..sep]) ?? 0) == 0 { return 0 }
+    std.num.parse_u64(report[sep + 1..report.len() - 1]) ?? 0
+}
+
+priv struct Screen {
+    priv column: u64 = 0
+    priv below_prompt: bool = false
+    priv enable_paste: bool = false
+    priv grid: terminal.Grid = terminal.new_grid(0, 0)
+    priv encoder: terminal.Encoder = terminal.new_encoder(false)
+    priv out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+}
+
+priv fn frame(mut screen: Screen, p: Picker, l: Layout, now: std.time.Timestamp) {
+    screen.out.clear()
+    if !screen.encoder.inline {
+        // Leave the shell's paste mode alone unless it reported the mode off.
+        if screen.enable_paste { terminal.write_private_mode(mut screen.out, BRACKETED_PASTE, true) }
+        // A missing or late cursor report may still mean a visible prompt.
+        screen.below_prompt = screen.column != 1
+        if screen.below_prompt { screen.out.push_str("\r\n") }
+        terminal.encoder_inline(mut screen.encoder)
+    }
+    let rows = l.height + frame_overhead(l.boxed)
+    if screen.grid.cols != l.width || screen.grid.rows != rows {
+        terminal.resize(mut screen.grid, l.width, rows)
+        terminal.inline_area(mut screen.encoder, rows)
+    }
+    draw(mut screen.grid, p, l, now)
+    let _ = terminal.diff(mut screen.grid, mut screen.encoder, mut screen.out)
+}
+
+priv fn dismiss(tty: std.os.Fd, mut screen: Screen) needs { std.sys.Fs } fails { std.sys.IoError } {
+    screen.out.clear()
+    if screen.encoder.inline {
+        // Collapse the inline region to one blank line at the original anchor.
+        terminal.resize(mut screen.grid, 1, 1)
+        terminal.clear(mut screen.grid)
+        terminal.set_cursor(mut screen.grid, 0, 0, true)
+        terminal.inline_area(mut screen.encoder, 1)
+        let _ = terminal.diff(mut screen.grid, mut screen.encoder, mut screen.out)
+        if screen.below_prompt {
+            screen.out.push_str(CURSOR_UP)
+            if screen.column > 1 { screen.out.push_str(cursor_horizontal_absolute(screen.column)) }
+        }
+        if screen.enable_paste { terminal.write_private_mode(mut screen.out, BRACKETED_PASTE, false) }
+    }
+    std.sys.Fs.write_all(tty, screen.out.view_of())?
+}

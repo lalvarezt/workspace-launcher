@@ -1,0 +1,97 @@
+namespace launcher
+
+priv const CD: str = r#"workspace-launcher-cd() {
+  local dir
+  dir="$("$__workspace_launcher_bin" "$@")" || return
+  [[ -n "$dir" ]] && builtin cd -- "$dir"
+}
+"#
+
+priv const BASH_WIDGET: str = r#"workspace-launcher-widget() {
+  workspace-launcher-cd --query "$READLINE_LINE" || return
+  READLINE_LINE=''
+  READLINE_POINT=0
+}
+"#
+
+priv const BASH_KEYS: str = r#"if [[ $- == *i* ]]; then
+  # Bash expands PS1 again only on a fresh line. The second key is inert
+  # unless the widget changed directory and emptied the command line.
+  __workspace_launcher_finish() {
+    local map
+    for map in emacs-standard vi-insert vi-command; do
+      bind -m "$map" '"\C-x\C-_wl0": '"$1"
+    done
+  }
+  __workspace_launcher_jump() {
+    __workspace_launcher_finish '""'
+    workspace-launcher-widget || return
+    __workspace_launcher_finish accept-line
+  }
+  __workspace_launcher_finish '""'
+  for __wl_map in emacs-standard vi-insert vi-command; do
+    bind -m "$__wl_map" -x '"\C-x\C-_wl1":__workspace_launcher_jump'
+    bind -m "$__wl_map" '"\C-g": "\C-x\C-_wl1\C-x\C-_wl0"'
+  done
+  unset __wl_map
+fi
+"#
+
+priv const ZSH_WIDGET: str = r#"workspace-launcher-widget() {
+  emulate -L zsh
+  if workspace-launcher-cd --query "$BUFFER"; then
+    BUFFER=''
+    CURSOR=0
+  fi
+  zle reset-prompt
+}
+if [[ -o interactive ]]; then zle -N workspace-launcher-widget; fi
+"#
+
+priv const ZSH_KEYS: str = r#"if [[ -o interactive ]]; then
+  bindkey -M emacs '^G' workspace-launcher-widget
+  bindkey -M viins '^G' workspace-launcher-widget
+  bindkey -M vicmd '^G' workspace-launcher-widget
+fi
+"#
+
+priv const FISH_WIDGET: str = r#"function workspace-launcher-cd
+    set -l dir ($__workspace_launcher_bin $argv)
+    or return
+    test (count $dir) -eq 1; and cd -- "$dir"
+end
+function workspace-launcher-widget
+    set -l query (commandline --current-buffer | string collect)
+    if workspace-launcher-cd --query "$query"
+        commandline --replace ''
+    end
+    commandline -f repaint
+end
+"#
+
+priv const FISH_KEYS: str = r#"if status is-interactive
+    bind \cg workspace-launcher-widget
+    bind -M insert \cg workspace-launcher-widget
+end
+"#
+
+priv fn integration(mode: Mode, bindings: bool, exe: str) -> str {
+    if mode == .Fish {
+        let quoted = std.os.shell_quote(exe.replace("\\", "\\\\"))
+        let out = "set -g __workspace_launcher_bin $quoted\n"
+        out.push(FISH_WIDGET)
+        if bindings { out.push(FISH_KEYS) }
+        return out
+    }
+    let quoted = std.os.shell_quote(exe)
+    let out = "__workspace_launcher_bin=$quoted\n"
+    out.push(CD)
+    if mode == .Bash {
+        out.push(BASH_WIDGET)
+        if bindings { out.push(BASH_KEYS) }
+    } else {
+        out.push(ZSH_WIDGET)
+        if bindings { out.push(ZSH_KEYS) }
+    }
+    out
+}

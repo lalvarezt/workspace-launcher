@@ -1,0 +1,80 @@
+namespace launcher
+
+priv struct Workspace {
+    priv path: str
+    priv name: str
+    priv root: u64
+    priv modified: std.time.Timestamp
+    priv current: bool
+    priv head: Head
+    priv language: str = ""
+}
+
+priv struct Root {
+    priv path: str
+    priv label: str
+    priv count: u64
+}
+
+// Add parent components only where two roots have the same suffix.
+priv fn root_label(dirs: [str], index: u64) -> str {
+    let dir = dirs[index]
+    let end = dir.len()
+    while end > 1 {
+        let start = dir[0..end].rfind("/") ?? 0
+        let duplicate = for other in dirs {
+            if other != dir && other.ends_with(dir[start..]) {
+                break true
+            }
+        } else { false }
+        if !duplicate {
+            return dir[start + 1..].clone()
+        }
+        end = start
+    }
+    dir.clone()
+}
+
+priv fn directory(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+}
+
+priv fn still_directory(path: str) -> bool needs { std.sys.Fs } {
+    let info = directory(path) catch { std.sys.IoError { .. } => return false }
+    info.kind == .Dir
+}
+
+priv fn scan(paths: [str], git: bool) -> (Vec<Root>, Vec<Workspace>)
+    needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, std.sys.IoError } {
+    let dirs = root_paths(paths)?
+    let roots: Vec<Root> = Vec.with_capacity(dirs.len())
+    let rows: Vec<Workspace> = []
+    let cwd = std.sys.Fs.stat(".")?
+    for root in 0..dirs.len() {
+        let start = rows.len()
+        let entries = std.sys.Fs.list(dirs[root])?
+        for entry in entries {
+            if !(entry.kind is .Dir | .Symlink) || !safe_text(entry.name) {
+                continue
+            }
+            let path = std.path.join(dirs[root], entry.name)
+            let info = directory(path) catch { std.sys.IoError { .. } => continue }
+            if info.kind != .Dir {
+                continue
+            }
+            let head = if git { read_head(path) ?? Head {} } else { Head {} }
+            rows.push(Workspace {
+                root, current: info.dev == cwd.dev && info.inode == cwd.inode
+                modified: info.modified
+                name: entry.name.clone()
+                path, head
+            })
+        }
+        roots.push(Root { path: dirs[root].clone(), label: root_label(dirs, root), count: rows.len() - start })
+    }
+    rows.sort_by { a, b =>
+        if a.modified == b.modified { std.text.cmp(a.path, b.path) }
+        else { b.modified.cmp(a.modified) }
+    }
+    (roots, rows)
+}
