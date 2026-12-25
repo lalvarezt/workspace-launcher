@@ -6,12 +6,12 @@ priv fn wildcard(s: str) -> bool {
 
 priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let dirs: Vec<str> = [base.clone()]
+    let literal = false
     for part in pattern.split("/") {
         if part.is_empty() || part == "." { continue }
-        if !wildcard(part) && !part.contains("\\") {
-            for dir in mut dirs {
-                dir = std.path.join(dir, part)
-            }
+        literal = !wildcard(part) && !part.contains("\\")
+        if literal {
+            for dir in mut dirs { dir = std.path.join(dir, part) }
             continue
         }
         let next: Vec<str> = []
@@ -20,44 +20,44 @@ priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs }
                 std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => continue,
                 err => fail err,
             }
+            // Resolve the shared prefix once. Only links can change it.
+            let parent = std.sys.Fs.resolve(dir)?
             for entry in entries {
                 if !(entry.kind is .Dir | .Symlink) || !safe_text(entry.name) { continue }
                 if !walk.glob_at(part, 0, entry.name, 0, .Sensitive) { continue }
-                let child = std.path.join(dir, entry.name)
-                if entry.kind == .Dir || still_directory(child) { next.push(move child) }
+                let child = std.path.join(parent, entry.name)
+                if entry.kind == .Dir { next.push(move child) }
+                else if still_directory(child) { next.push(std.sys.Fs.resolve(child)?) }
             }
         }
         dirs = move next
     }
+    if literal {
+        dirs.retain { dir => still_directory(dir) }
+        for dir in mut dirs { dir = std.sys.Fs.resolve(dir)? }
+    }
     dirs
 }
 
-priv fn root_paths(paths: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
+priv fn root_paths(paths: [str]) -> Set<str> needs { std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
     let home = std.sys.home_dir() ?? ""
-    let dirs: Vec<str> = []
+    let dirs = Set.new<str>()
     for path in paths {
         let from_home = path == "~" || path.starts_with("~/")
         if from_home && home.is_empty() {
             fail cli.refuse("error: HOME is unset. Pass an absolute root directory.")
         }
-        // Only the configured pattern can contain wildcards. HOME is literal.
-        let tail = if from_home { path[1..] } else { path }
-        let pattern = wildcard(tail)
-        let candidates: Vec<str> = if pattern {
+        // HOME is literal, even if it contains glob metacharacters.
+        let tail = if from_home { path[1..].clone() } else { path.clone() }
+        let candidates: Vec<str> = if wildcard(tail) {
             let base = if from_home { home } else if path.starts_with("/") { "/" } else { "." }
             expand_pattern(base, tail)?
-        } else if from_home { ["$home$tail"] } else { [path.clone()] }
-        for candidate in candidates {
-            if pattern && !still_directory(candidate) { continue }
-            let root = std.sys.Fs.resolve(candidate)?
-            if !safe_text(root) {
-                fail cli.refuse("error: a root path contains control characters")
-            }
-            if !dirs.contains(root) { dirs.push(move root) }
+        } else { [std.sys.Fs.resolve(if from_home { "$home$tail" } else { tail })?] }
+        for root in candidates {
+            if !safe_text(root) { fail cli.refuse("error: a root path contains control characters") }
+            let _ = dirs.insert(root.clone())
         }
     }
-    if dirs.is_empty() {
-        fail cli.refuse("error: no directories matched the configured roots")
-    }
+    if dirs.is_empty() { fail cli.refuse("error: no directories matched the configured roots") }
     dirs
 }
