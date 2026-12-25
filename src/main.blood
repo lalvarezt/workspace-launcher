@@ -34,7 +34,7 @@ priv fn io_message(kind: std.sys.IoKind, path: str) -> str {
         return "a controlling terminal is required (use --list for noninteractive output)"
     }
     let reason = kind.message()
-    if path.is_empty() || !safe_text(path) { return reason }
+    if path.is_empty() || terminal.has_term_hazard(path) { return reason }
     "$path: $reason"
 }
 

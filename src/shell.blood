@@ -76,22 +76,12 @@ end
 "#
 
 priv fn integration(mode: Mode, bindings: bool, exe: str) -> str {
-    if mode == .Fish {
+    let (prefix, widget, keys) = if mode == .Fish {
         let quoted = std.os.shell_quote(exe.replace("\\", "\\\\"))
-        let out = "set -g __workspace_launcher_bin $quoted\n"
-        out.push(FISH_WIDGET)
-        if bindings { out.push(FISH_KEYS) }
-        return out
-    }
-    let quoted = std.os.shell_quote(exe)
-    let out = "__workspace_launcher_bin=$quoted\n"
-    out.push(CD)
-    if mode == .Bash {
-        out.push(BASH_WIDGET)
-        if bindings { out.push(BASH_KEYS) }
+        ("set -g __workspace_launcher_bin $quoted\n", FISH_WIDGET, FISH_KEYS)
     } else {
-        out.push(ZSH_WIDGET)
-        if bindings { out.push(ZSH_KEYS) }
+        let prefix = "__workspace_launcher_bin=${std.os.shell_quote(exe)}\n$CD"
+        if mode == .Bash { (prefix, BASH_WIDGET, BASH_KEYS) } else { (prefix, ZSH_WIDGET, ZSH_KEYS) }
     }
-    out
+    if bindings { "$prefix$widget$keys" } else { "$prefix$widget" }
 }

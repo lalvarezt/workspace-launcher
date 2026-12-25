@@ -15,7 +15,7 @@ priv fn read_head(path: str) -> Head needs { std.sys.Fs } fails { git.Error, std
         .File => {
             let link = std.sys.Fs.read_regular_bounded_nofollow(dot, 4096)?
             let target = std.text.strip_prefix((link.to_str() ?? "").trim(), "gitdir: ") ?? ""
-            if target.is_empty() || !safe_text(target) { return Head {} }
+            if target.is_empty() || terminal.has_term_hazard(target) { return Head {} }
             std.path.join(path, target)
         },
         .Symlink | .Other => return Head {},
@@ -27,7 +27,7 @@ priv fn read_head(path: str) -> Head needs { std.sys.Fs } fails { git.Error, std
         .Direct(oid) => oid.short_hex(7),
         .Symbolic(target) => {
             let name = std.text.strip_prefix(target, "refs/heads/") ?? std.text.strip_prefix(target, "refs/") ?? ""
-            if safe_text(name) { name } else { "" }
+            if !terminal.has_term_hazard(name) { name } else { "" }
         },
     }
     Head { label, worktree: kind == .File && dir.contains("/worktrees/") }

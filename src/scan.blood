@@ -60,7 +60,7 @@ priv fn scan(opts: Options) -> Catalog
         }
         rows.reserve(entries.len())
         for entry in entries {
-            if !(entry.kind is .Dir | .Symlink) || !safe_text(entry.name) { continue }
+            if !(entry.kind is .Dir | .Symlink) || terminal.has_term_hazard(entry.name) { continue }
             rows.push(Workspace { root, name: entry.name.clone() })
         }
     }

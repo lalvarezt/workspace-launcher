@@ -23,7 +23,7 @@ priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs }
             // Resolve the shared prefix once. Only links can change it.
             let parent = std.sys.Fs.resolve(dir)?
             for entry in entries {
-                if !(entry.kind is .Dir | .Symlink) || !safe_text(entry.name) { continue }
+                if !(entry.kind is .Dir | .Symlink) || terminal.has_term_hazard(entry.name) { continue }
                 if !walk.glob_at(part, 0, entry.name, 0, .Sensitive) { continue }
                 let child = std.path.join(parent, entry.name)
                 if entry.kind == .Dir { next.push(move child) }
@@ -54,7 +54,7 @@ priv fn root_paths(paths: [str]) -> Set<str> needs { std.sys.Fs, std.sys.Env } f
             expand_pattern(base, tail)?
         } else { [std.sys.Fs.resolve(if from_home { "$home$tail" } else { tail })?] }
         for root in candidates {
-            if !safe_text(root) { fail cli.refuse("error: a root path contains control characters") }
+            if terminal.has_term_hazard(root) { fail cli.refuse("error: a root path contains control characters") }
             let _ = dirs.insert(root.clone())
         }
     }
