@@ -1,0 +1,22 @@
+namespace launcher
+
+test "list finds a linked worktree by project and branch" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let home = "/home/dev[1]"
+            let path = "$home/worktrees/my launcher/t3-123"
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.Fs.make_dir_all("$home/worktrees/other/search")?
+            std.sys.Fs.make_dir_all("/repo/.git/worktrees/t3-123")?
+            std.sys.write_text("$path/.git", "gitdir: /repo/.git/worktrees/t3-123\n")?
+            std.sys.write_text("/repo/.git/worktrees/t3-123/HEAD", "ref: refs/heads/feat/search\n")?
+            std.sys.Env.Test.set("HOME", home)
+            std.sys.Env.Test.set("WORKSPACE_LAUNCHER_ROOT", "~/worktrees/*")
+            std.sys.Env.Test.push_arg("--list")
+            std.sys.Env.Test.push_arg("--query=launcher search")
+
+            assert run()? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == "$path\n"
+        }
+    }
+}

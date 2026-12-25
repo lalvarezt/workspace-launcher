@@ -1,0 +1,31 @@
+namespace launcher
+
+test "Ctrl-R filters by root and F5 keeps it when roots change order" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let opts = Options { roots: ["/work", "/src"], query: "app" }
+        std.sys.Fs.make_dir_all("/work/app")?
+        std.sys.Fs.make_dir_all("/work/docs")?
+        std.sys.Fs.make_dir_all("/src/app")?
+        let p = new_picker(opts)?
+
+        let cycle = key_action(mut p.query, 'r', terminal.MOD_CTRL)
+        let _ = act(mut p, cycle, 4, opts)
+        opts.roots = ["/src", "/work"]
+        let _ = act(mut p, .Refresh, 4, opts)
+        assert p.hits.len() == 1
+        let accept = key_action(mut p.query, 'j', terminal.MOD_CTRL)
+        assert act(mut p, accept, 4, opts) == .Some("/work/app")
+    }
+}
+
+test "accept ignores a folder removed after the scan" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let opts = Options { roots: ["/src"] }
+        std.sys.Fs.make_dir_all("/src/app")?
+        let p = new_picker(opts)?
+        std.sys.Fs.remove_tree("/src/app")?
+
+        assert act(mut p, .Accept, 4, opts).is_none()
+        assert p.hits.is_empty()
+    }
+}
