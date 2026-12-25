@@ -2,10 +2,11 @@ namespace launcher
 
 priv bundle ScanServices = { std.tasks.Tasks, std.sys.Env, std.sys.Fs }
 
-// Each root can lead to many metadata reads, so distribute roots in smaller
-// batches than individual rows. A single batch stays on the calling thread.
-priv const ROOT_BATCH: u64 = 128
-priv const ROW_BATCH: u64 = 256
+// Thread startup costs more than a short scan. Above the cutoff, let the
+// task pool divide the work across the available CPUs.
+priv fn scan_map<T, U>(items: Vec<T>, f: |T| -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
+    if items.len() <= 256 { items.map(f) } else { std.tasks.par_map(items, f) }
+}
 
 priv struct Catalog {
     priv roots: Vec<Root> = []
@@ -49,11 +50,10 @@ priv fn scan(opts: Options) -> Catalog
     let cwd: Option<std.sys.FileId> = if interactive { std.sys.Fs.stat(".")?.file_id() } else { .None }
     let git = searchable && opts.git
     // A worktree glob can have many small roots, or one root can have many folders.
-    let indices = [i for i in 0..roots.len()]
-    let batches = std.tasks.par_map_dynamic(indices, ROOT_BATCH) { root =>
+    let batches = scan_map([i for i in 0..roots.len()]) { root =>
         try {
             let entries = children(roots[root].path)?
-            std.tasks.par_map_dynamic(entries, ROW_BATCH) { entry =>
+            scan_map(entries) { entry =>
                 let path = std.path.join(roots[root].path, entry.name)
                 let .Some(info) = directory(path) else { return Option.None }
                 let current = cwd.is_some() && info.file_id() == cwd
@@ -79,7 +79,7 @@ priv fn scan(opts: Options) -> Catalog
     }
     // Build search text after sorting so matcher indices address the same rows.
     let lines: Vec<str> = if searchable {
-        std.tasks.par_map_dynamic(rows, ROW_BATCH) { row =>
+        scan_map(rows) { row =>
             let root = roots[row.root].label
             if row.head.label.is_empty() { "${leaf(row)} $root" } else { "${leaf(row)} ${row.head.label} $root" }
         }
