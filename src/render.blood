@@ -6,27 +6,16 @@ priv const TEAL: u8 = 109
 priv const MUTED: u8 = 245
 priv const EDGE: u8 = 60
 
-priv struct Badge { priv text: str = "", priv color: u8 = MUTED }
-
-// First match wins in a mixed project. Each entry supplies the badge and its color.
-priv const MARKERS: [(str, str, u8); 14] = [
+// First match wins in a mixed project. The final entry caches a miss.
+priv const MARKERS: [(str, str, u8); 15] = [
     ("package.blood", "● Blood", 210), ("workspace.blood", "● Blood", 210),
     ("go.mod", "● Go", 81), ("Cargo.toml", "● Rust", 209), ("build.zig", "● Zig", 209),
     ("package.json", "● Node", 114), ("pyproject.toml", "● Python", 221),
     ("requirements.txt", "● Python", 221), ("setup.py", "● Python", 221),
     ("init.lua", "● Lua", 111), (".luarc.json", "● Lua", 111), ("Gemfile", "● Ruby", 203),
     ("flake.nix", "● Nix", 111), ("default.nix", "● Nix", 111),
+    ("", "-", MUTED),
 ]
-
-// Probe only visible folders. Cache misses too, without listing project contents.
-priv fn language(path: str) -> Badge needs { std.sys.Fs } {
-    for (marker, text, color) in MARKERS {
-        if std.sys.Fs.exists(std.path.join(path, marker)) ?? false {
-            return Badge { text: text.clone(), color }
-        }
-    }
-    Badge { text: "-" }
-}
 
 priv fn ink(index: u8) -> terminal.Style { terminal.style_fg(terminal.palette(index)) }
 
@@ -41,10 +30,16 @@ priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Cloc
     let right = if l.boxed { s.grid.cols - 2 } else { s.grid.cols }
     for pos in start..end {
         let i = hits(p)[pos]
-        if l.language > 0 && p.catalog.rows[i].language.text.is_empty() {
-            p.catalog.rows[i].language = language(p.catalog.rows[i].path)
+        // Probe visible folders once. Scrolling back reuses the result until F5.
+        if l.language > 0 && p.catalog.rows[i].language_marker.is_none() {
+            let path = p.catalog.rows[i].path
+            p.catalog.rows[i].language_marker = std.slice.find_index(MARKERS) { rule =>
+                let (file, _, _) = rule
+                file.is_empty() || (std.sys.Fs.exists(std.path.join(path, file)) ?? false)
+            }
         }
         let row = p.catalog.rows[i]
+        let (_, language, color) = MARKERS[row.language_marker ?? (MARKERS.len() - 1)]
         let y = first + pos - start
         let x: u64 = if l.boxed { 1 } else { 0 }
         let style = terminal.default_style()
@@ -63,7 +58,7 @@ priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Cloc
             (l.root, p.catalog.roots[row.root].label, terminal.palette(MUTED)),
             (marker, if row.current { "*" } else { "" }, terminal.palette(GOLD)),
             (l.name - marker, leaf(row), style.fg),
-            (l.language, row.language.text, terminal.palette(row.language.color)),
+            (l.language, language, terminal.palette(color)),
             (l.git, branch, terminal.palette(TEAL)),
         ]
         for (width, text, color) in fields {

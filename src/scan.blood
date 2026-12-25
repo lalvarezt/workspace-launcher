@@ -19,7 +19,7 @@ priv struct Workspace {
     priv modified: std.time.Timestamp
     priv current: bool
     priv head: Head
-    priv language: Badge = Badge {}
+    priv language_marker: Option<u64> = .None
 }
 
 priv fn leaf(row: Workspace) -> view str from { row } { std.path.file_name_view(row.path) ?? row.path }
