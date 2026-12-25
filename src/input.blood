@@ -1,5 +1,6 @@
 namespace launcher
 
+@derive(Copy)
 priv enum Action { Done, Accept, Cancel, Move(i64), NextRoot, Refresh }
 
 priv const F5: u32 = ui.tokens.KEY_F1 + 4
