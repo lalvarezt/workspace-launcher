@@ -30,11 +30,13 @@ priv struct Options {
 
 priv fn options() -> Options needs { std.sys.Env } fails { cli.Usage } {
     let opts = cli.try_parse_env_as<Options>("", "")?
+    // Generating a shell hook at startup must work even with no configured roots.
     if opts.mode is .Some(mode) && mode != .List { return opts }
     if opts.bindings { fail cli.refuse("error: --bindings requires --bash, --zsh or --fish") }
     if terminal.has_term_hazard(opts.query) {
         fail cli.refuse("error: a query cannot contain control characters")
     }
+    // Only the environment uses a path list. A positional path can contain a colon.
     if opts.roots.is_empty() {
         let paths = std.sys.Env.var("WORKSPACE_LAUNCHER_ROOT") ?? ""
         opts.roots = if paths.is_empty() { ["~/git-repos"] } else { std.path.split_paths(paths) }

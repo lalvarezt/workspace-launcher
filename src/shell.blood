@@ -76,7 +76,9 @@ end
 "#
 
 priv fn integration(mode: Mode, bindings: bool, exe: str) -> str {
+    // Bind the widget to the executable that generated it, even if PATH changes later.
     let (prefix, widget, keys) = if mode == .Fish {
+        // Fish interprets escaped backslashes even inside single quotes.
         let quoted = std.os.shell_quote(exe.replace("\\", "\\\\"))
         ("set -g __workspace_launcher_bin $quoted\n", FISH_WIDGET, FISH_KEYS)
     } else {
