@@ -17,7 +17,7 @@ priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs }
         let next: Vec<str> = []
         for dir in dirs {
             let entries = std.sys.Fs.list(dir) catch {
-                std.sys.IoError { kind: .NotFound, .. } => continue,
+                std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => continue,
                 err => fail err,
             }
             for entry in entries {
