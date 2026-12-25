@@ -60,136 +60,50 @@ priv fn reload(mut p: Picker, opts: Options, height: u64) needs { std.tasks.Task
     }
 }
 
-priv fn act(mut p: Picker, action: Action, height: u64, opts: Options) -> Option<str>
+// Apply a batch of edits once, before navigation or acceptance needs the results.
+priv fn input(mut p: Picker, mut s: Screen, now: u64, height: u64, opts: Options) -> Option<str>
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
-    p.notice = ""
-    match action {
-        .Cancel => return .Some(""),
-        .Accept | .Refresh => {
-            if action == .Accept {
-                let path = selected(p)
-                if path.is_empty() { return .None }
-                if directory(path).is_some() { return .Some(move path) }
-                p.notice = "That folder is no longer available"
-            }
-            reload(mut p, opts, height) catch {
-                cli.Usage { .. } | std.sys.IoError { .. } => p.notice = "Could not refresh the workspace roots",
-            }
-        },
-        .Move(n) => { let _ = p.table.move_by(n, p.hits.len(), height) },
-        .Page(n) => { let _ = p.table.move_by(n * height.to_i64(), p.hits.len(), height) },
-        .NextRoot => next_root(mut p),
-        .Ignore | .Changed | .Redraw => (),
-    }
-    .None
-}
-
-// Filter once per batch of edits, before the next navigation or selection.
-priv fn input(mut p: Picker, mut stream: terminal.InputStream, bytes: std.bytes.Bytes, now: u64,
-    height: u64, opts: Options, mut screen: Screen) -> Option<str> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     let changed = false
     loop {
-        let event = terminal.decode(mut stream, bytes.view_of(), now)
-        if event is .None { break }
-        let action = if event is .Key { code, mods, kind, .. } && kind != terminal.KEY_RELEASE {
-            key_action(mut p.query, code, mods)
-        } else if event is .Paste(span) {
-            paste(mut p.query, bytes.view_span(span))
-        } else {
-            if event is .Unknown(span) && screen.column == 0 {
-                screen.column = prompt_column(bytes.view_span(span))
-            }
-            if event is .Mode { mode, value } && mode.to_u64() == BRACKETED_PASTE && !screen.encoder.inline {
-                screen.enable_paste = value == MODE_RESET
-            }
-            continue
+        let action = match terminal.decode(mut s.stream, s.bytes.view_of(), now) {
+            .None => break,
+            .Key { code, mods, kind, .. } if kind != terminal.KEY_RELEASE => key_action(mut p.query, code, mods, height),
+            .Paste(span) => paste(mut p.query, s.bytes.view_span(span)),
+            .Unknown(span) if s.column == 0 => {
+                s.column = prompt_column(s.bytes.view_span(span))
+                continue
+            },
+            .Mode { mode, value } if mode.to_u64() == BRACKETED_PASTE && !s.encoder.inline => {
+                s.enable_paste = value == MODE_RESET
+                continue
+            },
+            _ => continue,
         }
-        if action == .Ignore { continue }
-        if action == .Redraw {
-            terminal.redraw(mut screen.grid, mut screen.encoder)
-            continue
-        }
-        if action == .Changed {
-            changed = true
-            p.notice = ""
-            continue
-        }
-        if changed {
+        if changed && action is .Move(_) | .Accept | .Refresh | .NextRoot {
             filter(mut p)
             changed = false
         }
-        if act(mut p, action, height, opts) is .Some(path) { return .Some(move path) }
+        if !(action is .Ignore | .Redraw) { p.notice = "" }
+        match action {
+            .Ignore => (),
+            .Changed => changed = true,
+            .Cancel => return .Some(""),
+            .Accept | .Refresh => {
+                if action == .Accept {
+                    let path = selected(p)
+                    if path.is_empty() { continue }
+                    if directory(path).is_some() { return .Some(move path) }
+                    p.notice = "That folder is no longer available"
+                }
+                reload(mut p, opts, height) catch {
+                    cli.Usage { .. } | std.sys.IoError { .. } => p.notice = "Could not refresh the workspace roots",
+                }
+            },
+            .Move(n) => { let _ = p.table.move_by(n, p.hits.len(), height) },
+            .NextRoot => next_root(mut p),
+            .Redraw => terminal.redraw(mut s.grid, mut s.encoder),
+        }
     }
     if changed { filter(mut p) }
     .None
-}
-
-priv fn pick(opts: Options) -> str
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals }
-    fails { cli.Usage, std.sys.IoError } {
-    // Scan workers must inherit the signal mask so cleanup runs on the TTY thread.
-    let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
-    defer std.sys.Signals.close(move signals)?
-    let p = new_picker(opts)?
-    let tty = std.sys.Fs.open("/dev/tty", .ReadWrite)?
-    defer std.sys.Fs.close(move tty)?
-    let poll = std.sys.Poll.open()?
-    defer std.sys.Poll.close(mut poll)?
-    let read = std.sys.Interest.of(.Readable)
-    std.sys.Poll.register_fd(mut poll, tty.borrow(), std.sys.Token { raw: 1 }, read)?
-    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
-        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: 2 }, read)?
-    }
-    let mode = std.sys.Tty.raw_mode(tty)?
-    defer std.sys.Tty.restore(tty, mode)?
-    let screen = Screen {}
-    if !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() { screen.encoder.depth = .Mono }
-    defer dismiss(tty, mut screen)?
-    std.sys.Fs.write_all(tty, "$REPORT_PASTE_MODE$REPORT_CURSOR_POSITION")?
-
-    let stream = terminal.input_stream()
-    stream.cursor.form.expect_cpr = true
-    let report_deadline = std.sys.Clock.now() + CURSOR_WAIT_NS
-    let bytes = std.bytes.Bytes.with_capacity(4096)
-    let events: Vec<std.sys.PollEvent> = []
-    let size = std.sys.Tty.winsize(tty)?
-    let redraw = true
-    let height: u64 = 1
-    loop {
-        let current = std.sys.Tty.winsize(tty)?
-        let waiting = screen.column == 0 && !screen.encoder.inline && std.sys.Clock.now() < report_deadline
-        if !waiting && (redraw || size != current) {
-            size = current
-            let cols: u64 = if size.cols == 0 { 80 } else { size.cols.to_u64() }
-            let lines: u64 = if size.rows == 0 { 24 } else { size.rows.to_u64() }
-            let l = layout(cols, lines, p.catalog.rows.len(), p.widths, opts)
-            height = l.height
-            frame(mut screen, mut p, l, std.sys.Clock.wall())
-            std.sys.Fs.write_all(tty, screen.out.view_of())?
-            redraw = false
-        }
-        let now = std.sys.Clock.now()
-        let deadline = stream.wait_deadline(if waiting { report_deadline } else { now + RESIZE_POLL_NS })
-        let timeout = deadline.saturating_sub(now)
-        if std.sys.Poll.wait(mut poll, mut events, .Some(timeout))? > 0 {
-            for event in events {
-                if event.token.raw == 2 || event.hangup || event.error { return "" }
-            }
-            if std.sys.Fs.read_some_max(tty, mut bytes, 4096)? == 0 { return "" }
-        } else if poll.was_interrupted() {
-            continue
-        }
-        let received = std.sys.Clock.now()
-        if bytes.len() == 0 && stream.deadline == 0 { continue }
-        if input(mut p, mut stream, bytes, received, height, opts, mut screen) is .Some(path) {
-            return path
-        }
-        terminal.compact_input(mut stream, mut bytes)
-        // A split position report can outlive the lone Escape timeout.
-        // Fall back to inline drawing on time, but let the decoder finish it.
-        if waiting && stream.deadline != 0 && std.bytes.starts_with(bytes.view_of(), CSI) {
-            stream.deadline = std.num.max(stream.deadline, report_deadline + RESIZE_POLL_NS)
-        }
-        redraw = true
-    }
 }
