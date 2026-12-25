@@ -2,6 +2,11 @@ namespace launcher
 
 priv bundle ScanServices = { std.tasks.Tasks, std.sys.Env, std.sys.Fs }
 
+// Each root can lead to many metadata reads, so distribute roots in smaller
+// batches than individual rows. A single batch stays on the calling thread.
+priv const ROOT_BATCH: u64 = 128
+priv const ROW_BATCH: u64 = 256
+
 priv struct Catalog {
     priv roots: Vec<Root> = []
     priv rows: Vec<Workspace> = []
@@ -19,6 +24,14 @@ priv struct Workspace {
 
 priv fn leaf(row: Workspace) -> view str from { row } { std.path.file_name_view(row.path) ?? row.path }
 
+// Both glob expansion and folder discovery expose names to the terminal and
+// line-oriented shell output. Keep links until their targets can be checked.
+priv fn children(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(path)?
+    entries.retain { entry => (entry.kind is .Dir | .Symlink) && !terminal.has_term_hazard(entry.name) }
+    entries
+}
+
 priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
     if info.kind == .Dir { .Some(info) } else { .None }
@@ -26,19 +39,21 @@ priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
 
 priv fn scan(opts: Options) -> Catalog
     needs { ScanServices } fails { cli.Usage, std.sys.IoError } {
-    let searchable = opts.mode != .Some(.List) || !opts.query.trim().is_empty()
+    // Only an unfiltered list can skip search preparation. An empty picker
+    // query can become a branch search on the next keystroke.
+    let interactive = opts.mode.is_none()
+    let searchable = interactive || !opts.query.trim().is_empty()
     let roots = root_paths(opts.roots)?
     if searchable { label_roots(mut roots) }
     let rows: Vec<Workspace> = []
-    let cwd: Option<std.sys.FileId> = if opts.mode.is_none() { std.sys.Fs.stat(".")?.file_id() } else { .None }
+    let cwd: Option<std.sys.FileId> = if interactive { std.sys.Fs.stat(".")?.file_id() } else { .None }
     let git = searchable && opts.git
-    // Scan large sets of roots and large directories in parallel. Small scans stay inline.
+    // A worktree glob can have many small roots, or one root can have many folders.
     let indices = [i for i in 0..roots.len()]
-    let batches = std.tasks.par_map_dynamic(indices, 128) { root =>
+    let batches = std.tasks.par_map_dynamic(indices, ROOT_BATCH) { root =>
         try {
-            let entries = std.sys.Fs.list(roots[root].path)?
-            entries.retain { entry => (entry.kind is .Dir | .Symlink) && !terminal.has_term_hazard(entry.name) }
-            std.tasks.par_map_dynamic(entries, 256) { entry =>
+            let entries = children(roots[root].path)?
+            std.tasks.par_map_dynamic(entries, ROW_BATCH) { entry =>
                 let path = std.path.join(roots[root].path, entry.name)
                 let .Some(info) = directory(path) else { return Option.None }
                 let current = cwd.is_some() && info.file_id() == cwd
@@ -47,6 +62,8 @@ priv fn scan(opts: Options) -> Catalog
             }
         }
     }
+    // Report failed roots in argument order. Individual children can disappear
+    // between listing and stat, so only count folders that survived both.
     for batch in move batches {
         let group = batch?
         rows.reserve(group.len())
@@ -60,8 +77,9 @@ priv fn scan(opts: Options) -> Catalog
         if a.modified == b.modified { std.text.cmp(a.path, b.path) }
         else { b.modified.cmp(a.modified) }
     }
+    // Build search text after sorting so matcher indices address the same rows.
     let lines: Vec<str> = if searchable {
-        std.tasks.par_map_dynamic(rows, 256) { row =>
+        std.tasks.par_map_dynamic(rows, ROW_BATCH) { row =>
             let root = roots[row.root].label
             if row.head.label.is_empty() { "${leaf(row)} $root" } else { "${leaf(row)} ${row.head.label} $root" }
         }

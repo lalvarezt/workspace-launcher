@@ -1,23 +1,23 @@
 namespace launcher
 
-priv struct Root { priv path: str, priv label: str, priv count: u64 = 0 }
+priv struct Root { priv path: str, priv label: str = "", priv count: u64 = 0 }
 
-// Widen only colliding labels, one path component at a time.
+// Most roots have unique names. Only collisions need a parent component,
+// and each pass checks all labels together instead of comparing every pair.
 priv fn label_roots(mut roots: [Root]) {
+    for root in mut roots { root.label = std.path.file_name(root.path) ?? "/" }
     while roots.len() > 1 {
-        let duplicates = Map.new<str, bool>()
+        let duplicates = Map.with_capacity<str, bool>(roots.len())
         for root in roots {
             let _ = duplicates.update_or_insert_str(root.label, { => false }, { mut seen => seen = true })
         }
-        let changed = false
+        if duplicates.len() == roots.len() { return }
         for root in mut roots {
-            if !(duplicates.get(root.label) ?? false) { continue }
+            if !(duplicates.get_str(root.label) ?? false) { continue }
             let end = root.path.len() - root.label.len() - 1
             let start = if end == 0 { 0 } else { (root.path[0..end].rfind("/") ?? 0) + 1 }
             root.label = root.path[start..].clone()
-            changed = true
         }
-        if !changed { break }
     }
 }
 
@@ -25,24 +25,25 @@ priv fn wildcard(s: str) -> bool { s.contains("*") || s.contains("?") || s.conta
 
 priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let dirs: Vec<str> = [base.clone()]
-    let literal = false
+    let unresolved = false
     for part in pattern.split("/") {
         if part.is_empty() || part == "." { continue }
-        literal = !wildcard(part) && !part.contains("\\")
-        if literal {
+        // Join literal components without listing their parents. The next
+        // wildcard checks them together, or we resolve the final suffix below.
+        unresolved = !wildcard(part) && !part.contains("\\")
+        if unresolved {
             for dir in mut dirs { dir = std.path.join(dir, part) }
             continue
         }
         let next: Vec<str> = []
         for dir in dirs {
-            let entries = std.sys.Fs.list(dir) catch {
+            let entries = children(dir) catch {
                 std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => continue,
                 err => fail err,
             }
             // Resolve the shared prefix once. Only links can change it.
             let parent = std.sys.Fs.resolve(dir)?
             for entry in entries {
-                if !(entry.kind is .Dir | .Symlink) || terminal.has_term_hazard(entry.name) { continue }
                 if !walk.glob_at(part, 0, entry.name, 0, .Sensitive) { continue }
                 let child = std.path.join(parent, entry.name)
                 if entry.kind == .Dir { next.push(move child) }
@@ -51,7 +52,7 @@ priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs }
         }
         dirs = move next
     }
-    if literal {
+    if unresolved {
         dirs.retain { dir => directory(dir).is_some() }
         for dir in mut dirs { dir = std.sys.Fs.resolve(dir)? }
     }
@@ -60,6 +61,7 @@ priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs }
 
 priv fn root_paths(paths: [str]) -> Vec<Root> needs { std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
     let home = std.sys.home_dir() ?? ""
+    // An ordered set keeps Ctrl-R in argument order when roots overlap or alias each other.
     let dirs = Set.new<str>()
     for path in paths {
         let from_home = path == "~" || path.starts_with("~/")
@@ -78,5 +80,5 @@ priv fn root_paths(paths: [str]) -> Vec<Root> needs { std.sys.Fs, std.sys.Env } 
         }
     }
     if dirs.is_empty() { fail cli.refuse("error: no directories matched the configured roots") }
-    [Root { path: dir.clone(), label: std.path.file_name(dir) ?? "/" } for dir in dirs.items_view()]
+    [Root { path: dir.clone() } for dir in dirs.items_view()]
 }
