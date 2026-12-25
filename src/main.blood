@@ -7,14 +7,11 @@ priv fn run() -> u8
     let output = match opts.mode {
         .Some(.List) => {
             let catalog = scan(opts)?
-            let hits = search(mut catalog, opts.query)
-            let size = hits.fold(0) { n, hit => n + catalog.rows[hit.index].path.len() + 1 }
-            let out = std.text.with_capacity(size)
-            for hit in hits {
-                out.push(catalog.rows[hit.index].path)
-                out.push("\n")
-            }
-            out
+            let hits = search(catalog, opts.query)
+            let size = hits.fold(0) { n, i => n + catalog.rows[i].path.len() + 1 }
+            let out = std.text.Builder.with_capacity(size)
+            for i in hits { out.push_line(catalog.rows[i].path) }
+            out.finish()
         },
         .Some(shell) => integration(shell, opts.bindings, std.sys.Process.self_path()?),
         .None => {

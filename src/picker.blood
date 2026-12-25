@@ -5,23 +5,21 @@ priv struct Picker {
     priv catalog: Catalog = Catalog {}
     priv active_root: Option<u64> = .None
     priv query: tui.TextInputState
-    priv ranked: Vec<fuzzy.Ranked> = []
+    priv ranked: Vec<u64> = []
     priv hits: Vec<u64> = []
     priv table: tui.kit.TableState = tui.kit.TableState.new()
     priv notice: str = ""
 }
 
 priv fn show_root(mut p: Picker) {
-    p.hits.clear()
-    for hit in p.ranked {
-        if p.active_root is .Some(i) && p.catalog.rows[hit.index].root != i { continue }
-        p.hits.push(hit.index)
-    }
+    p.hits = if p.active_root is .Some(root) {
+        [i for i in p.ranked if p.catalog.rows[i].root == root]
+    } else { p.ranked.clone() }
     p.table = tui.kit.TableState.new()
 }
 
 priv fn filter(mut p: Picker) {
-    p.ranked = search(mut p.catalog, p.query.text())
+    p.ranked = search(p.catalog, p.query.text())
     show_root(mut p)
 }
 
