@@ -12,9 +12,9 @@ priv struct Catalog {
 priv struct Workspace {
     priv path: str
     priv root: u64
-    priv modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }
-    priv current: bool = false
-    priv head: Head = Head {}
+    priv modified: std.time.Timestamp
+    priv current: bool
+    priv head: Head
     priv language: Badge = Badge {}
 }
 
@@ -31,36 +31,33 @@ priv fn scan(opts: Options) -> Catalog
     let roots = root_paths(opts.roots)?
     if searchable { label_roots(mut roots) }
     let rows: Vec<Workspace> = []
-    let cwd = std.sys.Fs.stat(".")?
-    // A single chunk runs inline. Preserve root order even when reads finish out of order.
-    let listings = std.tasks.par_map_dynamic(roots, 128) { root => try std.sys.Fs.list(root.path) }
-    let root: u64 = 0
-    for listing in move listings {
-        let entries = listing?
-        rows.reserve(entries.len())
-        for entry in move entries {
-            if !(entry.kind is .Dir | .Symlink) || terminal.has_term_hazard(entry.name) { continue }
-            rows.push(Workspace { root, path: std.path.join(roots[root].path, entry.name) })
-        }
-        root += 1
-    }
-    std.tasks.par_for_chunks_mut(mut rows, 256) { _, mut chunk =>
-        for row in mut chunk {
-            let .Some(info) = directory(row.path) else {
-                row.path = ""
-                continue
+    let cwd: Option<std.sys.FileId> = if opts.mode.is_none() { std.sys.Fs.stat(".")?.file_id() } else { .None }
+    let git = searchable && opts.git
+    // Scan large sets of roots and large directories in parallel. Small scans stay inline.
+    let indices = [i for i in 0..roots.len()]
+    let batches = std.tasks.par_map_dynamic(indices, 128) { root =>
+        try {
+            let entries = std.sys.Fs.list(roots[root].path)?
+            entries.retain { entry => (entry.kind is .Dir | .Symlink) && !terminal.has_term_hazard(entry.name) }
+            std.tasks.par_map_dynamic(entries, 256) { entry =>
+                let path = std.path.join(roots[root].path, entry.name)
+                let .Some(info) = directory(path) else { return Option.None }
+                let current = cwd.is_some() && info.file_id() == cwd
+                let head = if git { read_head(path) ?? Head {} } else { Head {} }
+                Option.Some(Workspace { path, root, current, modified: info.modified, head })
             }
-            row.current = info.dev == cwd.dev && info.inode == cwd.inode
-            row.modified = info.modified
-            if searchable && opts.git { row.head = read_head(row.path) ?? Head {} }
         }
     }
-    rows.retain { row =>
-        if row.path.is_empty() { return false }
-        roots[row.root].count += 1
-        true
+    for batch in move batches {
+        let group = batch?
+        rows.reserve(group.len())
+        for item in move group {
+            let .Some(row) = move item else { continue }
+            roots[row.root].count += 1
+            rows.push(move row)
+        }
     }
-    rows.sort_by { a, b =>
+    rows.sort_unstable_by { a, b =>
         if a.modified == b.modified { std.text.cmp(a.path, b.path) }
         else { b.modified.cmp(a.modified) }
     }
