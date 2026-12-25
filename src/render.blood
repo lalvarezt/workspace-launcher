@@ -54,7 +54,7 @@ priv fn draw_row(mut s: Screen, p: Picker, pos: u64, now: std.time.Timestamp) {
     let fields: [(u64, view str, terminal.Color); 5] = [
         (l.root, p.catalog.roots[row.root].label, terminal.palette(MUTED)),
         (marker, if row.current { "*" } else { "" }, terminal.palette(GOLD)),
-        (l.name - marker, row.name, style.fg),
+        (l.name - marker, leaf(row), style.fg),
         (l.language, row.language.text, terminal.palette(row.language.color)),
         (l.git, branch, terminal.palette(TEAL)),
     ]

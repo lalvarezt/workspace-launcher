@@ -41,7 +41,7 @@ priv fn resize(mut s: Screen, p: Picker, size: std.sys.Winsize) {
         let branch: u64 = 0
         for row in p.catalog.rows {
             let marker: u64 = if l.root > 0 || row.current { 2 } else { 0 }
-            name = std.num.max(name, std.text.str_width(row.name) + marker + 2)
+            name = std.num.max(name, std.text.str_width(leaf(row)) + marker + 2)
             branch = std.num.max(branch, std.text.str_width(row.head.label) + 3)
         }
         let spare = room.saturating_sub(name)

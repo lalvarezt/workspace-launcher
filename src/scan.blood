@@ -1,8 +1,14 @@
 namespace launcher
 
+priv struct Catalog {
+    priv roots: Vec<Root> = []
+    priv rows: Vec<Workspace> = []
+    priv lines: Vec<str> = []
+    priv matcher: fuzzy.Matcher = fuzzy.Matcher.new(.Insensitive)
+}
+
 priv struct Workspace {
-    priv path: str = ""
-    priv name: str
+    priv path: str
     priv root: u64
     priv modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }
     priv current: bool = false
@@ -10,65 +16,38 @@ priv struct Workspace {
     priv language: Badge = Badge {}
 }
 
-priv struct Root {
-    priv path: str
-    priv label: str
-    priv count: u64 = 0
-}
-
-// Widen only colliding labels, one path component at a time.
-priv fn label_roots(mut roots: [Root]) {
-    while roots.len() > 1 {
-        let duplicates = Map.new<str, bool>()
-        for root in roots {
-            let _ = duplicates.update_or_insert_str(root.label, { => false }, { mut seen => seen = true })
-        }
-        let changed = false
-        for root in mut roots {
-            if !(duplicates.get(root.label) ?? false) { continue }
-            let end = root.path.len() - root.label.len() - 1
-            let start = if end == 0 { 0 } else { (root.path[0..end].rfind("/") ?? 0) + 1 }
-            root.label = root.path[start..].clone()
-            changed = true
-        }
-        if !changed { break }
-    }
-}
+priv fn leaf(row: Workspace) -> view str from { row } { std.path.file_name_view(row.path) ?? row.path }
 
 priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
-    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
-    if info.kind == .Symlink {
-        info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
-    }
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
     if info.kind == .Dir { .Some(info) } else { .None }
 }
 
 priv fn scan(opts: Options) -> Catalog
     needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } fails { cli.Usage, std.sys.IoError } {
     let searchable = opts.mode != .Some(.List) || !opts.query.trim().is_empty()
-    let dirs = root_paths(opts.roots)?
-    let roots = [Root { path: dir.clone(), label: std.path.file_name(dir) ?? "/" } for dir in dirs.items_view()]
+    let roots = root_paths(opts.roots)?
     if searchable { label_roots(mut roots) }
     let rows: Vec<Workspace> = []
     let cwd = std.sys.Fs.stat(".")?
     // A single chunk runs inline. Preserve root order even when reads finish out of order.
     let listings = std.tasks.par_map_dynamic(roots, 128) { root => try std.sys.Fs.list(root.path) }
-    for root in 0..roots.len() {
-        let entries = match listings[root] {
-            .Ok(items) => items,
-            .Err(err) => fail err.clone(),
-        }
+    let root: u64 = 0
+    for listing in move listings {
+        let entries = listing?
         rows.reserve(entries.len())
-        for entry in entries {
+        for entry in move entries {
             if !(entry.kind is .Dir | .Symlink) || terminal.has_term_hazard(entry.name) { continue }
-            rows.push(Workspace { root, name: entry.name.clone() })
+            rows.push(Workspace { root, path: std.path.join(roots[root].path, entry.name) })
         }
+        root += 1
     }
     std.tasks.par_for_chunks_mut(mut rows, 256) { _, mut chunk =>
         for row in mut chunk {
-            let path = std.path.join(roots[row.root].path, row.name)
-            let .Some(info) = directory(path) else { continue }
-            row.path = move path
+            let .Some(info) = directory(row.path) else {
+                row.path = ""
+                continue
+            }
             row.current = info.dev == cwd.dev && info.inode == cwd.inode
             row.modified = info.modified
             if searchable && opts.git { row.head = read_head(row.path) ?? Head {} }
@@ -86,8 +65,16 @@ priv fn scan(opts: Options) -> Catalog
     let lines: Vec<str> = if searchable {
         std.tasks.par_map_dynamic(rows, 256) { row =>
             let root = roots[row.root].label
-            if row.head.label.is_empty() { "${row.name} $root" } else { "${row.name} ${row.head.label} $root" }
+            if row.head.label.is_empty() { "${leaf(row)} $root" } else { "${leaf(row)} ${row.head.label} $root" }
         }
     } else { [] }
     Catalog { roots, rows, lines }
+}
+
+priv fn search(mut c: Catalog, query: str) -> Vec<fuzzy.Ranked> {
+    // An empty query preserves recency order instead of ranking by length.
+    if query.trim().is_empty() {
+        return [fuzzy.Ranked { index: i, score: 0 } for i in 0..c.rows.len()]
+    }
+    c.matcher.rank_lines(query, c.lines, 0, .Fuzzy)
 }
