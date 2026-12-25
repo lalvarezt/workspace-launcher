@@ -33,7 +33,7 @@ priv struct Screen {
     priv out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
 }
 
-priv fn frame(mut screen: Screen, p: Picker, l: Layout, now: std.time.Timestamp) {
+priv fn frame(mut screen: Screen, mut p: Picker, l: Layout, now: std.time.Timestamp) needs { std.sys.Fs } {
     screen.out.clear()
     if !screen.encoder.inline {
         // Leave the shell's paste mode alone unless it reported the mode off.
@@ -48,7 +48,7 @@ priv fn frame(mut screen: Screen, p: Picker, l: Layout, now: std.time.Timestamp)
         terminal.resize(mut screen.grid, l.width, rows)
         terminal.inline_area(mut screen.encoder, rows)
     }
-    draw(mut screen.grid, p, l, now)
+    draw(mut screen.grid, mut p, l, now)
     let _ = terminal.diff(mut screen.grid, mut screen.encoder, mut screen.out)
 }
 

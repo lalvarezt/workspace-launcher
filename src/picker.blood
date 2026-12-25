@@ -53,7 +53,7 @@ priv fn reload(mut p: Picker, opts: Options, height: u64) needs { std.tasks.Task
         p.active_root = if catalog.roots.len() > 1 { catalog.roots.find_index { root => root.count > 0 && root.path == path } } else { .None }
     }
     p.catalog = move catalog
-    p.widths = measure(p.catalog.rows, p.catalog.roots)
+    p.widths = measure(p.catalog)
     filter(mut p)
     if !keep.is_empty() && p.hits.find_index({ hit => p.catalog.rows[hit.index].path == keep }) is .Some(i) {
         p.table.select(i, p.hits.len(), height)
@@ -164,8 +164,7 @@ priv fn pick(opts: Options) -> str
             let lines: u64 = if size.rows == 0 { 24 } else { size.rows.to_u64() }
             let l = layout(cols, lines, p.catalog.rows.len(), p.widths, opts)
             height = l.height
-            visible_rows(mut p, l)
-            frame(mut screen, p, l, std.sys.Clock.wall())
+            frame(mut screen, mut p, l, std.sys.Clock.wall())
             std.sys.Fs.write_all(tty, screen.out.view_of())?
             redraw = false
         }

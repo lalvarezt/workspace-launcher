@@ -32,21 +32,3 @@ priv fn read_head(path: str) -> Head needs { std.sys.Fs } fails { git.Error, std
     }
     Head { label, worktree: kind == .File && dir.contains("/worktrees/") }
 }
-
-// Called once per visible workspace per scan. Fixed probes avoid listing
-// or descending into a large project just to identify its language.
-priv fn language(path: str) -> str needs { std.sys.Fs } {
-    for marker in [
-        ("package.blood", "Blood"), ("workspace.blood", "Blood"),
-        ("go.mod", "Go"), ("Cargo.toml", "Rust"), ("build.zig", "Zig"),
-        ("package.json", "Node"), ("pyproject.toml", "Python"),
-        ("requirements.txt", "Python"), ("setup.py", "Python"),
-        ("init.lua", "Lua"), (".luarc.json", "Lua"), ("Gemfile", "Ruby"),
-        ("flake.nix", "Nix"), ("default.nix", "Nix"),
-    ] {
-        if std.sys.Fs.exists(std.path.join(path, marker.0)) ?? false {
-            return marker.1.clone()
-        }
-    }
-    "-"
-}

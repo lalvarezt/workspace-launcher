@@ -4,126 +4,65 @@ priv const ALL_ROOTS: str = "All roots"
 
 @derive(Copy)
 priv struct Layout {
-    priv width: u64
-    priv height: u64
-    priv boxed: bool
-    priv age: bool = false
-    priv root: u64 = 0
-    priv badge: u64 = 0
-    priv name: u64 = 0
-    priv language: u64 = 0
-    priv git: u64 = 0
+    priv width: u64, priv height: u64, priv boxed: bool
+    priv name: u64 = 0, priv root: u64 = 0, priv git: u64 = 0
+    priv language: u64 = 0, priv age: bool = false, priv badge: u64 = 0
 }
 
 @derive(Copy)
-priv struct Widths {
-    priv root: u64 = 0
-    priv name: u64 = 0
-    priv git: u64 = 0
-}
+priv struct Widths { priv root: u64 = 0, priv name: u64 = 0, priv git: u64 = 0 }
 
-// Measure once per scan so typing or moving the selection doesn't shift
-// columns. Include the branch marker and a space between adjacent fields.
-priv fn measure(rows: [Workspace], roots: [Root]) -> Widths {
-    let widths = Widths {}
-    if roots.len() > 1 {
-        for root in roots {
-            widths.root = std.num.max(widths.root, std.text.str_width(root.label))
-        }
+// Measure the whole scan once so filtering and scrolling never shift columns.
+priv fn measure(c: Catalog) -> Widths {
+    let w = Widths {}
+    if c.roots.len() > 1 {
+        for root in c.roots { w.root = std.num.max(w.root, std.text.str_width(root.label)) }
     }
-    for row in rows {
-        let marker: u64 = if widths.root > 0 || row.current { 2 } else { 0 }
-        widths.name = std.num.max(widths.name, std.text.str_width(row.name) + marker + 2)
-        widths.git = std.num.max(widths.git, std.text.str_width(row.head.label) + 3)
+    for row in c.rows {
+        let marker: u64 = if w.root > 0 || row.current { 2 } else { 0 }
+        w.name = std.num.max(w.name, std.text.str_width(row.name) + marker + 2)
+        w.git = std.num.max(w.git, std.text.str_width(row.head.label) + 3)
     }
-    widths
+    w
 }
 
-priv fn balance(mut l: Layout, widths: Widths) {
-    if l.git == 0 { return }
-    if l.name > widths.name && l.git < widths.git {
-        let n = std.num.min(l.name - widths.name, widths.git - l.git)
-        l.name -= n
-        l.git += n
-    } else if l.git > widths.git && l.name < widths.name {
-        let n = std.num.min(l.git - widths.git, widths.name - l.name)
-        l.name += n
-        l.git -= n
-    }
-}
+priv fn frame_overhead(boxed: bool) -> u64 { if boxed { 6 } else { 1 } }
 
-// The search field, plus four border rows and a footer in boxed mode.
-priv fn frame_overhead(boxed: bool) -> u64 {
-    if boxed { 6 } else { 1 }
-}
-
-priv fn layout(cols: u64, lines: u64, count: u64, widths: Widths, opts: Options) -> Layout {
-    // Keep room for the invoking prompt and earlier output, even at the
-    // bottom of the terminal. Use a compact list when borders crowd it out.
+priv fn layout(cols: u64, lines: u64, count: u64, w: Widths, opts: Options) -> Layout {
+    // Keep room for the invoking prompt. Drop the borders on small terminals.
     let available = if lines <= 3 { std.num.min(2, lines) }
     else { std.num.min(lines - 2, std.num.max(12, lines / 2)) }
     let boxed = cols >= 30 && available >= 10
-    let overhead = frame_overhead(boxed)
-    let width = std.num.clamp(cols, 1, 512)
-    let height = std.num.min(available.saturating_sub(overhead), std.num.clamp(count, 1, 20))
-    let l = Layout { width, height, boxed }
-    // The selection bar occupies the left inset. Leave one cell after the date.
-    let fixed: u64 = if boxed { 4 } else { 1 }
-    let room = width.saturating_sub(fixed)
-    if widths.root > 0 && room >= 13 {
-        let label_width = std.num.max(widths.root, std.text.str_width(ALL_ROOTS))
-        l.badge = std.num.min(label_width, std.num.min(20, width / 3)) + 2
-        l.root = std.num.min(widths.root + 1, std.num.min(24, room / 3))
+    let height = std.num.min(available.saturating_sub(frame_overhead(boxed)), std.num.clamp(count, 1, 20))
+    let l = Layout { width: std.num.clamp(cols, 1, 512), height, boxed }
+    let room = l.width.saturating_sub(if boxed { 4 } else { 1 })
+    if w.root > 0 && room >= 13 {
+        l.badge = std.num.min(std.num.max(w.root, ALL_ROOTS.len()), std.num.min(20, l.width / 3)) + 2
+        l.root = std.num.min(w.root + 1, std.num.min(24, room / 3))
         room -= l.root
     }
-    if room >= 29 {
-        l.age = true
-        room -= 11
-    }
-    if opts.git && room >= 30 {
-        let available = if opts.language && room >= 40 { room - 10 } else { room }
-        l.git = std.num.min(34, available * 2 / 5)
-        room -= l.git
-    }
-    if opts.language && room >= 26 {
+    l.age = room >= 29
+    if l.age { room -= 11 }
+    let git = opts.git && room >= 30
+    if opts.language && room >= (if git { 40 } else { 26 }) {
         l.language = 10
         room -= l.language
     }
-    l.name = room
-    balance(mut l, widths)
+    if git {
+        // Start at 60/40. Transfer spare cells to a column that would be clipped.
+        let spare = room.saturating_sub(w.name)
+        let share = std.num.min(34, room * 2 / 5)
+        l.git = std.num.clamp(share, std.num.min(spare, w.git), std.num.max(spare, w.git))
+    }
+    l.name = room - l.git
     l
 }
 
-priv fn query_view(q: tui.TextInputState, width: u64) -> (str, u64) {
-    if width == 0 { return ("", 0) }
-    let text = q.text()
-    let start = q.caret()
-    let cursor: u64 = 0
-    while start > 0 {
-        let prev = std.text.prev_grapheme(text, start)
-        let size = std.text.grapheme_width(text[prev..start])
-        if cursor + size >= width { break }
-        cursor += size
-        start = prev
-    }
-    (text[start..].clone(), cursor)
-}
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 priv fn age(now: std.time.Timestamp, modified: std.time.Timestamp) -> str {
-    let elapsed = std.time.between(modified, now)
-    let minutes = std.num.max(0, elapsed.ns / std.time.seconds(60).ns).to_u64()
+    let minutes = std.num.max(0, std.time.between(modified, now).ns / std.time.seconds(60).ns).to_u64()
     let days = minutes / 1440
-    let out = ""
-    if days > 99 {
-        std.text.push_u64_pad_start(mut out, days, 10, std.text.Char(' '))
-        out.push("d")
-        return out
-    }
-    std.text.push_u64_pad_start(mut out, days, 2, std.text.Char('0'))
-    out.push("d ")
-    std.text.push_u64_pad_start(mut out, minutes / 60 % 24, 2, std.text.Char('0'))
-    out.push("h ")
-    std.text.push_u64_pad_start(mut out, minutes % 60, 2, std.text.Char('0'))
-    out.push("m")
-    out
+    if days > 99 { return "${days}d" }
+    "${two_digits(days)}d ${two_digits(minutes / 60 % 24)}h ${two_digits(minutes % 60)}m"
 }

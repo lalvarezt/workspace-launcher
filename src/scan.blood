@@ -7,7 +7,7 @@ priv struct Workspace {
     priv modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }
     priv current: bool = false
     priv head: Head = Head {}
-    priv language: str = ""
+    priv language: Badge = Badge {}
 }
 
 priv struct Root {
