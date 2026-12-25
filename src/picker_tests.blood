@@ -1,9 +1,9 @@
 namespace launcher
 
-priv fn keys(mut p: Picker, opts: Options, text: str) -> Option<str> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
+priv fn keys(mut p: Picker, text: str) -> Option<str> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     let screen = Screen {}
     screen.bytes.push_str(text)
-    input(mut p, mut screen, 0, 4, opts)
+    input(mut p, mut screen, 0)
 }
 
 test "a paste, Down and Enter in one read select the second match" {
@@ -12,24 +12,24 @@ test "a paste, Down and Enter in one read select the second match" {
         std.sys.Fs.make_dir_all("/src/aaa")?
         std.sys.Fs.make_dir_all("/src/café1")?
         std.sys.Fs.make_dir_all("/src/café2")?
-        let p = new_picker(opts)?
-        assert keys(mut p, opts, "\u{1b}[200~café\u{1b}[201~\u{1b}[B\r") == .Some("/src/café2")
+        let p = new_picker(move opts)?
+        assert keys(mut p, "\u{1b}[200~café\u{1b}[201~\u{1b}[B\r") == .Some("/src/café2")
     }
 }
 
 test "Ctrl-R filters by root and F5 keeps it when roots change order" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
-        let opts = Options { roots: ["/work", "/src"], query: "app" }
-        std.sys.Fs.make_dir_all("/work/app")?
-        std.sys.Fs.make_dir_all("/work/docs")?
-        std.sys.Fs.make_dir_all("/src/app")?
-        let p = new_picker(opts)?
+        let opts = Options { roots: ["/projects/*"], query: "app" }
+        std.sys.Fs.make_dir_all("/projects/work/app")?
+        std.sys.Fs.make_dir_all("/projects/work/docs")?
+        std.sys.Fs.make_dir_all("/projects/zoo/app")?
+        let p = new_picker(move opts)?
 
-        let _ = keys(mut p, opts, "\u{12}")
-        opts.roots = ["/src", "/work"]
-        let _ = keys(mut p, opts, "\u{1b}[15~")
+        let _ = keys(mut p, "\u{12}")
+        std.sys.Fs.make_dir_all("/projects/earlier/app")?
+        let _ = keys(mut p, "\u{1b}[15~")
         assert p.hits.len() == 1
-        assert keys(mut p, opts, "\n") == .Some("/work/app")
+        assert keys(mut p, "\n") == .Some("/projects/work/app")
     }
 }
 
@@ -37,10 +37,10 @@ test "accept ignores a folder removed after the scan" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
         let opts = Options { roots: ["/src"] }
         std.sys.Fs.make_dir_all("/src/app")?
-        let p = new_picker(opts)?
+        let p = new_picker(move opts)?
         std.sys.Fs.remove_tree("/src/app")?
 
-        assert keys(mut p, opts, "\r").is_none()
+        assert keys(mut p, "\r").is_none()
         assert p.hits.is_empty()
     }
 }
@@ -50,10 +50,10 @@ test "refresh returns to all roots if the active root becomes empty" {
         let opts = Options { roots: ["/work", "/src"], query: "app" }
         std.sys.Fs.make_dir_all("/work/app")?
         std.sys.Fs.make_dir_all("/src/app")?
-        let p = new_picker(opts)?
-        let _ = keys(mut p, opts, "\u{12}")
+        let p = new_picker(move opts)?
+        let _ = keys(mut p, "\u{12}")
         std.sys.Fs.remove_tree("/work/app")?
-        let _ = keys(mut p, opts, "\u{1b}[15~")
-        assert keys(mut p, opts, "\r") == .Some("/src/app")
+        let _ = keys(mut p, "\u{1b}[15~")
+        assert keys(mut p, "\r") == .Some("/src/app")
     }
 }

@@ -4,58 +4,52 @@ priv const ALL_ROOTS: str = "All roots"
 
 @derive(Copy)
 priv struct Layout {
-    priv width: u64, priv height: u64, priv boxed: bool
+    priv height: u64 = 1, priv boxed: bool = false
     priv name: u64 = 0, priv root: u64 = 0, priv git: u64 = 0
-    priv language: u64 = 0, priv age: bool = false, priv badge: u64 = 0
+    priv language: u64 = 0, priv age: bool = false
 }
 
-@derive(Copy)
-priv struct Widths { priv root: u64 = 0, priv name: u64 = 0, priv git: u64 = 0 }
-
-// Measure the whole scan once so filtering and scrolling never shift columns.
-priv fn measure(c: Catalog) -> Widths {
-    let w = Widths {}
-    if c.roots.len() > 1 {
-        for root in c.roots { w.root = std.num.max(w.root, std.text.str_width(root.label)) }
-    }
-    for row in c.rows {
-        let marker: u64 = if w.root > 0 || row.current { 2 } else { 0 }
-        w.name = std.num.max(w.name, std.text.str_width(row.name) + marker + 2)
-        w.git = std.num.max(w.git, std.text.str_width(row.head.label) + 3)
-    }
-    w
-}
-
-priv fn frame_overhead(boxed: bool) -> u64 { if boxed { 6 } else { 1 } }
-
-priv fn layout(cols: u64, lines: u64, count: u64, w: Widths, opts: Options) -> Layout {
-    // Keep room for the invoking prompt. Drop the borders on small terminals.
+// Compute the columns on resize or rescan. Filtering never shifts the table.
+priv fn resize(mut s: Screen, p: Picker, size: std.sys.Winsize) {
+    s.size = .Some(size)
+    let cols: u64 = if size.cols == 0 { 80 } else { std.num.min(size.cols.to_u64(), 512) }
+    let lines: u64 = if size.rows == 0 { 24 } else { size.rows.to_u64() }
     let available = if lines <= 3 { std.num.min(2, lines) }
     else { std.num.min(lines - 2, std.num.max(12, lines / 2)) }
     let boxed = cols >= 30 && available >= 10
-    let height = std.num.min(available.saturating_sub(frame_overhead(boxed)), std.num.clamp(count, 1, 20))
-    let l = Layout { width: std.num.clamp(cols, 1, 512), height, boxed }
-    let room = l.width.saturating_sub(if boxed { 4 } else { 1 })
-    if w.root > 0 && room >= 13 {
-        l.badge = std.num.min(std.num.max(w.root, ALL_ROOTS.len()), std.num.min(20, l.width / 3)) + 2
-        l.root = std.num.min(w.root + 1, std.num.min(24, room / 3))
+    let overhead: u64 = if boxed { 6 } else { 1 }
+    let height = std.num.min(available.saturating_sub(overhead), std.num.clamp(p.catalog.rows.len(), 1, 20))
+    terminal.resize(mut s.grid, cols, height + overhead)
+    terminal.inline_area(mut s.encoder, s.grid.rows)
+    let l = Layout { height, boxed }
+    let room = if boxed { cols - 4 } else { std.num.max(1, cols - 1) }
+    if p.catalog.roots.len() > 1 && room >= 13 {
+        let widest: u64 = p.catalog.roots.fold(0) { n, r => std.num.max(n, std.text.str_width(r.label)) }
+        l.root = std.num.min(widest + 1, std.num.min(24, room / 3))
         room -= l.root
     }
     l.age = room >= 29
     if l.age { room -= 11 }
-    let git = opts.git && room >= 30
-    if opts.language && room >= (if git { 40 } else { 26 }) {
+    let git = p.opts.git && room >= 30
+    if p.opts.language && room >= (if git { 40 } else { 26 }) {
         l.language = 10
         room -= l.language
     }
     if git {
         // Start at 60/40. Transfer spare cells to a column that would be clipped.
-        let spare = room.saturating_sub(w.name)
+        let name: u64 = 0
+        let branch: u64 = 0
+        for row in p.catalog.rows {
+            let marker: u64 = if l.root > 0 || row.current { 2 } else { 0 }
+            name = std.num.max(name, std.text.str_width(row.name) + marker + 2)
+            branch = std.num.max(branch, std.text.str_width(row.head.label) + 3)
+        }
+        let spare = room.saturating_sub(name)
         let share = std.num.min(34, room * 2 / 5)
-        l.git = std.num.clamp(share, std.num.min(spare, w.git), std.num.max(spare, w.git))
+        l.git = std.num.clamp(share, std.num.min(spare, branch), std.num.max(spare, branch))
     }
     l.name = room - l.git
-    l
+    s.layout = l
 }
 
 priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

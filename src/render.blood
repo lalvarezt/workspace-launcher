@@ -35,55 +35,59 @@ priv fn panel(mut g: terminal.Grid, top: u64, height: u64, title: str, accent: u
     let _ = terminal.put_str(mut g, x, top, " $label ", ink(accent))
 }
 
-priv fn field(mut g: terminal.Grid, x: u64, y: u64, width: u64, text: str, color: u8, base: terminal.Style) {
-    let style = terminal.style_full(terminal.palette(color), base.bg, base.attr)
-    let _ = terminal.put_str_fit(mut g, x, y, width, text, style, .Right)
-}
-
-priv fn draw_row(mut g: terminal.Grid, y: u64, row: Workspace, root: str, l: Layout, now: std.time.Timestamp, active: bool) {
+priv fn draw_row(mut s: Screen, p: Picker, pos: u64, now: std.time.Timestamp) {
+    let l = s.layout
+    let row = p.catalog.rows[p.hits[pos].index]
+    let y = pos - p.table.offset + (if l.boxed { 4 } else { 1 })
     let x: u64 = if l.boxed { 1 } else { 0 }
-    let style = if active { terminal.style_full(terminal.palette(255), terminal.palette(236), terminal.ATTR_BOLD) }
-    else { terminal.default_style() }
-    if active { terminal.clear_rect(mut g, terminal.rect(x, y, l.width - 2 * x, 1), style) }
-    if active && l.width > 1 { field(mut g, x, y, 1, "▌", GOLD, style) }
-    if l.width > 1 { x += 1 }
-    if l.root > 0 { field(mut g, x, y, l.root - 1, root, MUTED, style) }
-    x += l.root
-    let width = if l.width == 1 { 1 } else if l.age || l.language + l.git > 0 { l.name - 1 } else { l.name }
-    let marker: u64 = if (l.root > 0 || row.current) && width >= 3 { 2 } else { 0 }
-    if row.current && marker > 0 { field(mut g, x, y, 1, "*", GOLD, style) }
-    let _ = terminal.put_str_fit(mut g, x + marker, y, width - marker, row.name, style, .Right)
-    x += l.name
-    if l.language > 0 {
-        field(mut g, x, y, l.language, row.language.text, row.language.color, style)
-        x += l.language
+    let style = terminal.default_style()
+    if pos == p.table.selected {
+        style = terminal.style_full(terminal.palette(GOLD), terminal.palette(236), terminal.ATTR_BOLD)
+        terminal.clear_rect(mut s.grid, terminal.rect(x, y, s.grid.cols - 2 * x, 1), style)
+        if s.grid.cols > 1 { let _ = terminal.put_str(mut s.grid, x, y, "▌", style) }
+        style.fg = terminal.palette(255)
     }
-    if l.git > 0 {
-        let icon = if row.head.worktree { "↳" } else { "⎇" }
-        let branch = if row.head.label.is_empty() { "-" } else { "$icon ${row.head.label}" }
-        field(mut g, x, y, l.git - 1, branch, TEAL, style)
-        x += l.git
+    if s.grid.cols > 1 { x += 1 }
+    let marker: u64 = if (l.root > 0 || row.current) && l.name >= 3 { 2 } else { 0 }
+    let icon = if row.head.worktree { "↳" } else { "⎇" }
+    let branch = if l.git == 0 || row.head.label.is_empty() { "-" } else { "$icon ${row.head.label}" }
+    let fields: [(u64, view str, terminal.Color); 5] = [
+        (l.root, p.catalog.roots[row.root].label, terminal.palette(MUTED)),
+        (marker, if row.current { "*" } else { "" }, terminal.palette(GOLD)),
+        (l.name - marker, row.name, style.fg),
+        (l.language, row.language.text, terminal.palette(row.language.color)),
+        (l.git, branch, terminal.palette(TEAL)),
+    ]
+    for (width, text, color) in fields {
+        if width == 0 { continue }
+        style.fg = color
+        let space = if x + width == (if l.boxed { s.grid.cols - 2 } else { s.grid.cols }) { width } else { width - 1 }
+        let _ = terminal.put_str_fit(mut s.grid, x, y, space, text, style, .Right)
+        x += width
     }
     if l.age {
         let text = age(now, row.modified)
-        field(mut g, x + 11 - text.len(), y, text.len(), text, MUTED, style)
+        style.fg = terminal.palette(MUTED)
+        let _ = terminal.put_str(mut s.grid, x + 11 - text.len(), y, text, style)
     }
 }
 
-priv fn footer(mut g: terminal.Grid, p: Picker, l: Layout) {
-    let y = g.rows - 1
+priv fn footer(mut s: Screen, p: Picker) {
+    let l = s.layout
+    let y = s.grid.rows - 1
     let x: u64 = 1
-    if l.badge > 0 {
+    if l.root > 0 {
+        let badge_width = std.num.min(std.num.max(l.root - 1, ALL_ROOTS.len()), std.num.min(20, s.grid.cols / 3)) + 2
         let root = if p.active_root is .Some(i) { p.catalog.roots[i].label } else { ALL_ROOTS }
-        let text = ui.tokens.fit(root, l.badge - 2, .Right)
+        let text = ui.tokens.fit(root, badge_width - 2, .Right)
         let badge = terminal.style_fg_bg(terminal.palette(235), terminal.palette(151))
-        terminal.clear_rect(mut g, terminal.rect(x, y, l.badge, 1), badge)
-        let _ = terminal.put_str(mut g, x + (l.badge - std.text.str_width(text)) / 2, y, text, badge)
-        x += l.badge + 2
+        terminal.clear_rect(mut s.grid, terminal.rect(x, y, badge_width, 1), badge)
+        let _ = terminal.put_str(mut s.grid, x + (badge_width - std.text.str_width(text)) / 2, y, text, badge)
+        x += badge_width + 2
     }
-    let room = g.cols - x - 1
+    let room = s.grid.cols - x - 1
     let keys = if !p.notice.is_empty() { p.notice }
-    else if l.badge > 0 {
+    else if l.root > 0 {
         if room >= 65 { "↑↓ move   Enter open   Ctrl-R switch root   F5 refresh   Esc quit" }
         else if room >= 53 { "↑↓ move   Enter open   Ctrl-R root   F5 refresh   Esc" }
         else if room >= 30 { "Enter open   Ctrl-R root   Esc" }
@@ -93,7 +97,7 @@ priv fn footer(mut g: terminal.Grid, p: Picker, l: Layout) {
     else if room >= 39 { "↑↓ move   Enter open   F5 refresh   Esc" }
     else { "↑↓ move   Enter open   Esc" }
     let color = if p.notice.is_empty() { TEAL } else { GOLD }
-    let _ = terminal.put_str_fit(mut g, x, y, room, keys, ink(color), .Right)
+    let _ = terminal.put_str_fit(mut s.grid, x, y, room, keys, ink(color), .Right)
 }
 
 priv fn draw_query(mut g: terminal.Grid, q: tui.TextInputState, x: u64, y: u64, width: u64) {
@@ -115,23 +119,34 @@ priv fn draw_query(mut g: terminal.Grid, q: tui.TextInputState, x: u64, y: u64, 
     terminal.set_cursor(mut g, x + cursor, y, true)
 }
 
-priv fn draw(mut g: terminal.Grid, mut p: Picker, l: Layout, now: std.time.Timestamp) needs { std.sys.Fs } {
-    terminal.clear(mut g)
+priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } {
+    s.out.clear()
+    if !s.encoder.inline {
+        // Leave the shell's paste mode alone unless it reported the mode off.
+        if s.enable_paste { terminal.write_private_mode(mut s.out, BRACKETED_PASTE, true) }
+        // A missing or late cursor report may still mean a visible prompt.
+        s.below_prompt = s.column != 1
+        if s.below_prompt { s.out.push_str("\r\n") }
+        terminal.encoder_inline(mut s.encoder)
+    }
+    let now = std.sys.Clock.wall()
+    let l = s.layout
+    terminal.clear(mut s.grid)
     let count = p.hits.len()
-    let total = folder_count(p)
+    let total = if p.active_root is .Some(i) { p.catalog.roots[i].count } else { p.catalog.rows.len() }
     let inset: u64 = if l.boxed { 2 } else { 0 }
     let first: u64 = if l.boxed { 4 } else { 1 }
     if l.boxed {
-        panel(mut g, 0, 3, "Search", GOLD)
+        panel(mut s.grid, 0, 3, "Search", GOLD)
         let title = if count == total { "Folders ($count)" } else { "Folders ($count / $total)" }
-        panel(mut g, 3, l.height + 2, title, TEAL)
-        footer(mut g, p, l)
+        panel(mut s.grid, 3, l.height + 2, title, TEAL)
+        footer(mut s, p)
     }
-    let width = l.width - 2 * inset
-    draw_query(mut g, p.query, inset, if l.boxed { 1 } else { 0 }, width)
+    let width = s.grid.cols - 2 * inset
+    draw_query(mut s.grid, p.query, inset, if l.boxed { 1 } else { 0 }, width)
     if count == 0 && l.height > 0 {
         let empty = if total == 0 { "No folders" } else { "No matches" }
-        let _ = terminal.put_str_fit(mut g, inset, first, width, empty, ink(MUTED), .Right)
+        let _ = terminal.put_str_fit(mut s.grid, inset, first, width, empty, ink(MUTED), .Right)
     }
     p.table.clamp(count, l.height)
     let (start, end) = p.table.visible_bounds(count, l.height)
@@ -140,7 +155,7 @@ priv fn draw(mut g: terminal.Grid, mut p: Picker, l: Layout, now: std.time.Times
         if l.language > 0 && p.catalog.rows[i].language.text.is_empty() {
             p.catalog.rows[i].language = language(p.catalog.rows[i].path)
         }
-        let row = p.catalog.rows[i]
-        draw_row(mut g, first + pos - start, row, p.catalog.roots[row.root].label, l, now, pos == p.table.selected)
+        draw_row(mut s, p, pos, now)
     }
+    let _ = terminal.diff(mut s.grid, mut s.encoder, mut s.out)
 }

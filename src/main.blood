@@ -22,7 +22,7 @@ priv fn run() -> u8
         }
         std.sys.Stdio.write_out(out)?
     } else {
-        let path = pick(opts)?
+        let path = pick(move opts)?
         if path.is_empty() { return 130 }
         std.sys.Stdio.write_out("$path\n")?
     }
