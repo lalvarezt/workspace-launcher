@@ -21,13 +21,19 @@ priv fn ink(index: u8) -> terminal.Style { terminal.style_fg(terminal.palette(in
 
 priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } {
     let l = s.layout
-    let now = std.sys.Clock.wall()
+    if l.height == 0 { return }
+    let first = if l.inset > 0 { SEARCH_HEIGHT + 1 } else { 1 }
+    let right = s.grid.cols - l.inset
     let count = hits(p).len()
+    if count == 0 {
+        let empty = if p.catalog.rows.is_empty() { "No folders" } else { "No matches" }
+        let _ = terminal.put_str_fit(mut s.grid, l.inset, first, right - l.inset, empty, ink(MUTED), .Right)
+        return
+    }
+    let now = std.sys.Clock.wall()
     // A resize or F5 can put the selected row outside the old viewport.
     p.table.clamp(count, l.height)
     let (start, end) = p.table.visible_bounds(count, l.height)
-    let first: u64 = if l.boxed { 4 } else { 1 }
-    let right = if l.boxed { s.grid.cols - 2 } else { s.grid.cols }
     for pos in start..end {
         let i = hits(p)[pos]
         // Probe visible folders once. Scrolling back reuses the result until F5.
@@ -41,9 +47,10 @@ priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Cloc
         let row = p.catalog.rows[i]
         let (_, language, color) = MARKERS[row.language_marker ?? (MARKERS.len() - 1)]
         let y = first + pos - start
-        let x: u64 = if l.boxed { 1 } else { 0 }
+        let x = l.inset.saturating_sub(1)
         let style = terminal.default_style()
         if pos == p.table.selected {
+            // A gold bar and white name share a dark gray background.
             style = terminal.style_full(terminal.palette(GOLD), terminal.palette(236), terminal.ATTR_BOLD)
             terminal.clear_rect(mut s.grid, terminal.rect(x, y, s.grid.cols - 2 * x, 1), style)
             if s.grid.cols > 1 { let _ = terminal.put_str(mut s.grid, x, y, "▌", style) }
@@ -102,6 +109,7 @@ priv fn footer(mut s: Screen, p: Picker) {
         let badge_width = std.num.max(l.root - 1, ALL_ROOTS.len()) + 2
         let root = if p.active_root is .Some(i) { p.catalog.roots[i].label } else { ALL_ROOTS }
         let text = ui.tokens.fit(root, badge_width - 2, .Right)
+        // Dark text on pale green keeps the active root distinct from the hints.
         let badge = terminal.style_fg_bg(terminal.palette(235), terminal.palette(151))
         terminal.clear_rect(mut s.grid, terminal.rect(x, y, badge_width, 1), badge)
         let _ = terminal.put_str(mut s.grid, x + (badge_width - std.text.str_width(text)) / 2, y, text, badge)
@@ -128,15 +136,16 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
         if s.below_prompt { s.out.push_str("\r\n") }
         terminal.encoder_inline(mut s.encoder)
     }
-    let l = s.layout
     terminal.clear(mut s.grid)
-    let count = hits(p).len()
-    let total = if p.active_root is .Some(i) { p.catalog.roots[i].count } else { p.catalog.rows.len() }
-    let inset: u64 = if l.boxed { 2 } else { 0 }
+    let inset = s.layout.inset
     let width = s.grid.cols - 2 * inset
-    if l.boxed {
+    if inset > 0 {
+        let count = hits(p).len()
+        let total = if p.active_root is .Some(i) { p.catalog.roots[i].count } else { p.catalog.rows.len() }
         let folders = if count == total { "Folders ($count)" } else { "Folders ($count / $total)" }
-        let panels: [(u64, u64, str, u8); 2] = [(0, 3, "Search", GOLD), (3, l.height + 2, folders, TEAL)]
+        let panels: [(u64, u64, str, u8); 2] = [
+            (0, SEARCH_HEIGHT, "Search", GOLD), (SEARCH_HEIGHT, s.layout.height + 2, folders, TEAL),
+        ]
         for (top, height, title, accent) in panels {
             terminal.draw_box(mut s.grid, terminal.rect(0, top, s.grid.cols, height), .Rounded, ink(EDGE))
             let label = ui.tokens.fit(title, width, .Right)
@@ -145,7 +154,7 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
         }
         footer(mut s, p)
     }
-    let y: u64 = if l.boxed { 1 } else { 0 }
+    let y: u64 = if inset > 0 { 1 } else { 0 }
     let cursor = inset
     if p.query.is_empty() {
         let _ = terminal.put_str_fit(mut s.grid, inset, y, width, "Type to filter", ink(MUTED), .Right)
@@ -158,11 +167,6 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
         let _ = terminal.put_str_clipped(mut s.grid, cursor, y, inset + width - cursor, text[caret..], style)
     }
     terminal.set_cursor(mut s.grid, cursor, y, true)
-    if count == 0 && l.height > 0 {
-        let first: u64 = if l.boxed { 4 } else { 1 }
-        let empty = if total == 0 { "No folders" } else { "No matches" }
-        let _ = terminal.put_str_fit(mut s.grid, inset, first, width, empty, ink(MUTED), .Right)
-    }
     draw_rows(mut s, mut p)
     let _ = terminal.diff(mut s.grid, mut s.encoder, mut s.out)
 }
