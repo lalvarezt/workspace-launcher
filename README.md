@@ -6,7 +6,7 @@ the most recently modified folders first.
 
 ## Install
 
-Build with [Blood 0.0.22](https://github.com/anomalyco/blood/blob/v0.0.22/README.md#get-started)
+Build with [Blood 0.0.23](https://github.com/anomalyco/blood/blob/v0.0.23/README.md#get-started)
 and Clang 16 or newer. Run `./install.sh` to install `workspace-launcher`
 and its shortcut `wl` in `$XDG_BIN_HOME` or `~/.local/bin`.
 

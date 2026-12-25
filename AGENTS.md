@@ -1,8 +1,10 @@
 # workspace-launcher
 
-The compiler version is pinned in `package.blood`. The [upstream Blood
-skill](https://github.com/anomalyco/blood/blob/v0.0.22/skills/blood/SKILL.md) and
-`blood guide std` cover the language and standard library.
+Use the compiler pinned in `package.blood`. Read its bundled Blood skill
+at `~/.blood/toolchains/v0.0.23/share/skill/SKILL.md` because the [tagged
+source](https://github.com/anomalyco/blood/blob/v0.0.23/skills/blood/SKILL.md)
+still names the previous release. Run `blood guide std` for standard library
+signatures.
 
 Keep the picker on the controlling terminal so command substitution
 receives only the selected directory.
