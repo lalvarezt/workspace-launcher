@@ -62,36 +62,18 @@ priv fn reload(mut p: Picker) needs { ScanServices }
     }
 }
 
-// Apply a batch of edits once, before navigation or acceptance needs the results.
-priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str>
-    needs { ScanServices } {
-    let changed = false
+priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { ScanServices } {
     loop {
-        let action = match terminal.decode(mut s.stream, s.bytes.view_of(), now) {
-            .None => break,
-            .Key { code, mods, kind, .. } if kind != terminal.KEY_RELEASE => key_action(mut p.query, code, mods, s.layout.height),
-            .Paste(span) => paste(mut p.query, s.bytes.view_span(span)),
-            .Unknown(span) if s.column == 0 => {
-                s.column = prompt_column(s.bytes.view_span(span))
-                continue
-            },
-            .Mode { mode, value } if mode.to_u64() == BRACKETED_PASTE && !s.encoder.inline => {
-                s.enable_paste = value == MODE_RESET
-                continue
-            },
-            _ => continue,
-        }
-        if changed && action is .Move(_) | .Accept | .Refresh | .NextRoot {
-            filter(mut p)
-            changed = false
-        }
-        if !(action is .Ignore | .Redraw) { p.notice = "" }
+        let before = p.query.rev()
+        let action = next_action(mut s, mut p.query, now)
+        let edited = p.query.rev() != before
+        if edited { filter(mut p) }
+        if edited || !(action is .Done) { p.notice = "" }
         match action {
-            .Ignore => (),
-            .Changed => changed = true,
+            .Done => return .None,
             .Cancel => return .Some(""),
             .Accept | .Refresh => {
-                if action == .Accept {
+                if action is .Accept {
                     let path = selected(p)
                     if path.is_empty() { continue }
                     if directory(path).is_some() { return .Some(move path) }
@@ -104,9 +86,6 @@ priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str>
             },
             .Move(n) => { let _ = p.table.move_by(n, p.hits.len(), s.layout.height) },
             .NextRoot => next_root(mut p),
-            .Redraw => terminal.redraw(mut s.grid, mut s.encoder),
         }
     }
-    if changed { filter(mut p) }
-    .None
 }

@@ -1,41 +1,57 @@
 namespace launcher
 
-@derive(Copy, Eq)
-priv enum Action { Ignore, Changed, Accept, Cancel, Move(i64), NextRoot, Refresh, Redraw }
+priv enum Action { Done, Accept, Cancel, Move(i64), NextRoot, Refresh }
 
 priv const F5: u32 = ui.tokens.KEY_F1 + 4
 priv const PASTE_LIMIT: u64 = 4096
 
-// Leave text editing, word movement and undo to the single-line editor.
-priv fn key_action(mut query: tui.TextInputState, code: u32, mods: u8, height: u64) -> Action {
-    let key = match (code, mods) {
-        (ui.tokens.KEY_ESCAPE, _) | ('c', ui.tokens.MOD_CTRL) | ('g', ui.tokens.MOD_CTRL) => return .Cancel,
-        ('j', ui.tokens.MOD_CTRL) | ('m', ui.tokens.MOD_CTRL) => return .Accept,
-        ('p', ui.tokens.MOD_CTRL) | (ui.tokens.KEY_UP, 0) | (ui.tokens.KEY_TAB, ui.tokens.MOD_SHIFT) => return .Move(-1),
-        ('n', ui.tokens.MOD_CTRL) | (ui.tokens.KEY_DOWN, 0) | (ui.tokens.KEY_TAB, 0) => return .Move(1),
-        (ui.tokens.KEY_PAGE_UP, 0) => return .Move(-height.to_i64()),
-        (ui.tokens.KEY_PAGE_DOWN, 0) => return .Move(height.to_i64()),
-        (_, 0) if code == F5 => return .Refresh,
-        ('r', ui.tokens.MOD_CTRL) => return .NextRoot,
-        ('l', ui.tokens.MOD_CTRL) => return .Redraw,
-        ('b', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_LEFT },
-        ('f', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_RIGHT },
-        ('h', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_BACKSPACE },
-        ('d', ui.tokens.MOD_CTRL) if query.is_empty() => return .Cancel,
-        ('d', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_DELETE },
-        _ => tui.KeyEvent { code, mods },
+// Consume text edits and terminal replies until a command needs the results.
+priv fn next_action(mut s: Screen, mut query: tui.TextInputState, now: u64) -> Action {
+    loop {
+        let (code, mods) = match terminal.decode(mut s.stream, s.bytes.view_of(), now) {
+            .None => return .Done,
+            .Key { code, mods, kind, .. } if kind != terminal.KEY_RELEASE => (code, mods),
+            .Paste(span) => {
+                let text = std.text.from_utf8_slice(s.bytes.view_span(span)) ?? ""
+                let room = PASTE_LIMIT.saturating_sub(query.text().len())
+                let end = text.floor_char_boundary(std.num.min(text.len(), room))
+                if end > 0 { let _ = query.paste(text[..end]) }
+                continue
+            },
+            .Unknown(span) if s.column == 0 => {
+                s.column = prompt_column(s.bytes.view_span(span))
+                continue
+            },
+            .Mode { mode, value } if mode.to_u64() == BRACKETED_PASTE && !s.encoder.inline => {
+                s.enable_paste = value == MODE_RESET
+                continue
+            },
+            _ => continue,
+        }
+        let key = match (code, mods) {
+            (ui.tokens.KEY_ESCAPE, _) | ('c', ui.tokens.MOD_CTRL) | ('g', ui.tokens.MOD_CTRL) => return .Cancel,
+            ('j', ui.tokens.MOD_CTRL) | ('m', ui.tokens.MOD_CTRL) => return .Accept,
+            ('p', ui.tokens.MOD_CTRL) | (ui.tokens.KEY_UP, 0) | (ui.tokens.KEY_TAB, ui.tokens.MOD_SHIFT) => return .Move(-1),
+            ('n', ui.tokens.MOD_CTRL) | (ui.tokens.KEY_DOWN, 0) | (ui.tokens.KEY_TAB, 0) => return .Move(1),
+            (ui.tokens.KEY_PAGE_UP, 0) => return .Move(-s.layout.height.to_i64()),
+            (ui.tokens.KEY_PAGE_DOWN, 0) => return .Move(s.layout.height.to_i64()),
+            (_, 0) if code == F5 => return .Refresh,
+            ('r', ui.tokens.MOD_CTRL) => return .NextRoot,
+            ('l', ui.tokens.MOD_CTRL) => {
+                terminal.redraw(mut s.grid, mut s.encoder)
+                continue
+            },
+            ('b', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_LEFT },
+            ('f', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_RIGHT },
+            ('h', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_BACKSPACE },
+            ('d', ui.tokens.MOD_CTRL) if query.is_empty() => return .Cancel,
+            ('d', ui.tokens.MOD_CTRL) => tui.KeyEvent { code: ui.tokens.KEY_DELETE },
+            _ => tui.KeyEvent { code, mods },
+        }
+        match query.handle_key(key) {
+            .None | .Changed => (),
+            .Submit => return .Accept,
+            .Cancel => return .Cancel,
+        }
     }
-    match query.handle_key(key) {
-        .None => .Ignore,
-        .Changed => .Changed,
-        .Submit => .Accept,
-        .Cancel => .Cancel,
-    }
-}
-
-priv fn paste(mut query: tui.TextInputState, bytes: [u8]) -> Action {
-    let text = std.text.from_utf8_slice(bytes) ?? ""
-    let room = PASTE_LIMIT.saturating_sub(query.text().len())
-    let end = text.floor_char_boundary(std.num.min(text.len(), room))
-    if end > 0 && query.paste(text[0..end]) { .Changed } else { .Ignore }
 }
