@@ -16,6 +16,7 @@ priv fn run() -> u8
         .Some(shell) => integration(shell, opts.bindings, std.sys.Process.self_path()?),
         .None => {
             let path = pick(move opts)?
+            // Shell widgets use the interrupt status to leave the command line intact.
             if path.is_empty() { return 130 }
             "$path\n"
         },
@@ -28,7 +29,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         run() catch {
             std.sys.IoError { kind, path } => {
-                let reason = if path == "/dev/tty" {
+                let reason = if path == TTY_PATH {
                     "a controlling terminal is required (use --list for noninteractive output)"
                 } else if path.is_empty() || terminal.has_term_hazard(path) { kind.message() }
                 else { "$path: ${kind.message()}" }

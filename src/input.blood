@@ -3,8 +3,9 @@ namespace launcher
 @derive(Copy)
 priv enum Action { Done, Accept, Cancel, Move(i64), NextRoot, Refresh }
 
+// Function key codes are contiguous from F1.
 priv const F5: u32 = ui.tokens.KEY_F1 + 4
-priv const PASTE_LIMIT: u64 = 4096
+priv const PASTE_LIMIT: u64 = 4 * 1024
 
 // Consume text edits and terminal replies until a command needs the results.
 priv fn next_action(mut s: Screen, mut query: tui.TextInputState, now: u64) -> Action {
@@ -13,6 +14,7 @@ priv fn next_action(mut s: Screen, mut query: tui.TextInputState, now: u64) -> A
             .None => return .Done,
             .Key { code, mods, kind, .. } if kind != terminal.KEY_RELEASE => (code, mods),
             .Paste(span) => {
+                // Bound accidental large pastes without splitting UTF-8.
                 let text = std.text.from_utf8_slice(s.bytes.view_span(span)) ?? ""
                 let room = PASTE_LIMIT.saturating_sub(query.text().len())
                 let end = text.floor_char_boundary(std.num.min(text.len(), room))
@@ -29,6 +31,8 @@ priv fn next_action(mut s: Screen, mut query: tui.TextInputState, now: u64) -> A
             },
             _ => continue,
         }
+        // Handle picker commands here. Translate Readline shortcuts so the
+        // single-line editor still owns cursor movement, deletion and undo.
         let key = match (code, mods) {
             (ui.tokens.KEY_ESCAPE, _) | ('c', ui.tokens.MOD_CTRL) | ('g', ui.tokens.MOD_CTRL) => return .Cancel,
             ('j', ui.tokens.MOD_CTRL) | ('m', ui.tokens.MOD_CTRL) => return .Accept,

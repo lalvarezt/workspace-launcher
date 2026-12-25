@@ -2,13 +2,14 @@ namespace launcher
 
 priv bundle TerminalServices = { std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals }
 
+// The shell captures stdout to get the selected path. Keep all UI traffic on this device.
+priv const TTY_PATH: str = "/dev/tty"
 priv const CSI: str = "\u{1b}["
+// DEC private mode 2004 is bracketed paste. A mode report of 2 means it was off.
 priv const BRACKETED_PASTE: u64 = 2004
 priv const MODE_RESET: u8 = 2
-priv const CURSOR_WAIT_NS: u64 = 12000000
-priv const RESIZE_POLL_NS: u64 = 200000000
 
-// Blood reports cursor position replies as Unknown. Only the column matters.
+// Blood delivers CSI row;column R as Unknown. Zero means no valid reply yet.
 priv fn prompt_column(bytes: [u8]) -> u64 {
     let report = std.text.from_utf8_slice(bytes) ?? ""
     if !report.starts_with(CSI) || !report.ends_with("R") { return 0 }
@@ -21,13 +22,14 @@ priv struct Screen {
     priv size: Option<std.sys.Winsize> = .None
     priv layout: Layout = Layout {}
     priv stream: terminal.InputStream = terminal.input_stream()
-    priv bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
     priv column: u64 = 0
+    // A reply can arrive after the first frame. Remember where that frame started.
     priv below_prompt: bool = false
     priv enable_paste: bool = false
     priv grid: terminal.Grid = terminal.new_grid(0, 0)
     priv encoder: terminal.Encoder = terminal.new_encoder(false)
-    priv out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    priv out: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 priv fn dismiss(tty: std.os.Fd, mut s: Screen) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -54,14 +56,16 @@ priv fn pick(move opts: Options) -> str
     let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
     defer std.sys.Signals.close(move signals)?
     let p = new_picker(move opts)?
-    let tty = std.sys.Fs.open("/dev/tty", .ReadWrite)?
+    let tty = std.sys.Fs.open(TTY_PATH, .ReadWrite)?
     defer std.sys.Fs.close(move tty)?
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll)?
     let read = std.sys.Interest.of(.Readable)
-    std.sys.Poll.register_fd(mut poll, tty.borrow(), std.sys.Token { raw: 1 }, read)?
+    let keyboard = std.sys.Token { raw: 1 }
+    let interrupt = std.sys.Token { raw: 2 }
+    std.sys.Poll.register_fd(mut poll, tty.borrow(), keyboard, read)?
     if std.sys.Signals.poll_fd(signals) is .Some(fd) {
-        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: 2 }, read)?
+        std.sys.Poll.register_fd(mut poll, fd, interrupt, read)?
     }
     let mode = std.sys.Tty.raw_mode(tty)?
     defer std.sys.Tty.restore(tty, mode)?
@@ -69,18 +73,22 @@ priv fn pick(move opts: Options) -> str
     if !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() { s.encoder.depth = .Mono }
     defer dismiss(tty, mut s)?
 
-    // Ask for the existing paste mode and cursor position before drawing.
+    // Give local terminals a short round trip for both replies. On a slow
+    // connection, start below the prompt and accept the cursor report later.
     s.stream.cursor.form.expect_cpr = true
     std.sys.Fs.write_all(tty, "${CSI}?${BRACKETED_PASTE}$$p${CSI}6n")?
-    let report_deadline = std.sys.Clock.now() + CURSOR_WAIT_NS
+    let report_deadline = std.sys.Clock.now() + std.time.millis(12).ns.to_u64()
+    // Signals has no SIGWINCH. Check size five times a second while idle.
+    // Key and escape deadlines wake the poll sooner.
+    let resize_interval = std.time.millis(200).ns.to_u64()
     let events: Vec<std.sys.PollEvent> = []
     loop {
         let now = std.sys.Clock.now()
-        let deadline = if s.encoder.inline { now + RESIZE_POLL_NS } else { report_deadline }
+        let deadline = if s.encoder.inline { now + resize_interval } else { report_deadline }
         let timeout = s.stream.wait_deadline(deadline).saturating_sub(now)
         if std.sys.Poll.wait(mut poll, mut events, .Some(timeout))? > 0 {
-            if events.any({ e => e.token.raw == 2 || e.hangup || e.error }) { return "" }
-            if std.sys.Fs.read_some_max(tty, mut s.bytes, 4096)? == 0 { return "" }
+            if events.any({ e => e.token == interrupt || e.hangup || e.error }) { return "" }
+            if std.sys.Fs.read_some(tty, mut s.bytes)? == 0 { return "" }
         } else if poll.was_interrupted() { continue }
 
         let received = std.sys.Clock.now()
@@ -90,7 +98,7 @@ priv fn pick(move opts: Options) -> str
             terminal.compact_input(mut s.stream, mut s.bytes)
             // Give a split cursor reply time to finish even if we draw below the prompt.
             if !s.encoder.inline && s.stream.deadline != 0 && std.bytes.starts_with(s.bytes.view_of(), CSI) {
-                s.stream.deadline = std.num.max(s.stream.deadline, report_deadline + RESIZE_POLL_NS)
+                s.stream.deadline = std.num.max(s.stream.deadline, report_deadline + resize_interval)
             }
         }
         if !s.encoder.inline && s.column == 0 && received < report_deadline { continue }
