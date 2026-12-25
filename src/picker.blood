@@ -52,7 +52,7 @@ priv fn reload(mut p: Picker, opts: Options, height: u64) needs { std.tasks.Task
     // A glob can give the same root a different index after a refresh.
     if p.active_root is .Some(i) {
         let path = p.roots[i].path
-        p.active_root = if roots.len() > 1 { roots.find_index { root => root.path == path } } else { .None }
+        p.active_root = if roots.len() > 1 { roots.find_index { root => root.count > 0 && root.path == path } } else { .None }
     }
     p.roots = move roots
     p.rows = move rows
