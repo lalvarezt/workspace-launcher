@@ -1,5 +1,7 @@
 namespace launcher
 
+priv bundle ScanServices = { std.tasks.Tasks, std.sys.Env, std.sys.Fs }
+
 priv struct Catalog {
     priv roots: Vec<Root> = []
     priv rows: Vec<Workspace> = []
@@ -24,7 +26,7 @@ priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
 }
 
 priv fn scan(opts: Options) -> Catalog
-    needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } fails { cli.Usage, std.sys.IoError } {
+    needs { ScanServices } fails { cli.Usage, std.sys.IoError } {
     let searchable = opts.mode != .Some(.List) || !opts.query.trim().is_empty()
     let roots = root_paths(opts.roots)?
     if searchable { label_roots(mut roots) }

@@ -100,25 +100,6 @@ priv fn footer(mut s: Screen, p: Picker) {
     let _ = terminal.put_str_fit(mut s.grid, x, y, room, keys, ink(color), .Right)
 }
 
-priv fn draw_query(mut g: terminal.Grid, q: tui.TextInputState, x: u64, y: u64, width: u64) {
-    let text = q.text()
-    let start = q.caret()
-    let cursor: u64 = 0
-    while start > 0 {
-        let prev = std.text.prev_grapheme(text, start)
-        let size = std.text.grapheme_width(text[prev..start])
-        if cursor + size >= width { break }
-        cursor += size
-        start = prev
-    }
-    if text.is_empty() {
-        let _ = terminal.put_str_fit(mut g, x, y, width, "Type to filter", ink(MUTED), .Right)
-    } else {
-        let _ = terminal.put_str_clipped(mut g, x, y, width, text[start..], terminal.default_style())
-    }
-    terminal.set_cursor(mut g, x + cursor, y, true)
-}
-
 priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } {
     s.out.clear()
     if !s.encoder.inline {
@@ -143,7 +124,18 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
         footer(mut s, p)
     }
     let width = s.grid.cols - 2 * inset
-    draw_query(mut s.grid, p.query, inset, if l.boxed { 1 } else { 0 }, width)
+    let y: u64 = if l.boxed { 1 } else { 0 }
+    let cursor = inset
+    if p.query.is_empty() {
+        let _ = terminal.put_str_fit(mut s.grid, inset, y, width, "Type to filter", ink(MUTED), .Right)
+    } else {
+        let text = p.query.text()
+        let caret = p.query.caret()
+        let style = terminal.default_style()
+        cursor = terminal.put_str_fit(mut s.grid, inset, y, width - 1, text[..caret], style, .Left)
+        let _ = terminal.put_str_clipped(mut s.grid, cursor, y, inset + width - cursor, text[caret..], style)
+    }
+    terminal.set_cursor(mut s.grid, cursor, y, true)
     if count == 0 && l.height > 0 {
         let empty = if total == 0 { "No folders" } else { "No matches" }
         let _ = terminal.put_str_fit(mut s.grid, inset, first, width, empty, ink(MUTED), .Right)

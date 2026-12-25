@@ -1,48 +1,41 @@
 namespace launcher
 
 priv fn run() -> u8
-    needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.sys.Clock }
+    needs { ScanServices, std.sys.Stdio, std.sys.Process, TerminalServices }
     fails { cli.Usage, std.sys.IoError } {
-    let opts = cli.try_parse_env_as<Options>("", "")?
-    if opts.mode is .Some(mode) && mode != .List {
-        let exe = std.sys.Process.self_path()?
-        std.sys.Stdio.write_out(integration(mode, opts.bindings, exe))?
-        return 0
+    let opts = options()?
+    let output = match opts.mode {
+        .Some(.List) => {
+            let catalog = scan(opts)?
+            let hits = search(mut catalog, opts.query)
+            let size = hits.fold(0) { n, hit => n + catalog.rows[hit.index].path.len() + 1 }
+            let out = std.text.with_capacity(size)
+            for hit in hits {
+                out.push(catalog.rows[hit.index].path)
+                out.push("\n")
+            }
+            out
+        },
+        .Some(shell) => integration(shell, opts.bindings, std.sys.Process.self_path()?),
+        .None => {
+            let path = pick(move opts)?
+            if path.is_empty() { return 130 }
+            "$path\n"
+        },
     }
-
-    configure(mut opts)?
-    if opts.mode is .Some(.List) {
-        let catalog = scan(opts)?
-        let hits = search(mut catalog, opts.query)
-        let size = hits.fold(0) { n, hit => n + catalog.rows[hit.index].path.len() + 1 }
-        let out = std.text.with_capacity(size)
-        for hit in hits {
-            out.push(catalog.rows[hit.index].path)
-            out.push("\n")
-        }
-        std.sys.Stdio.write_out(out)?
-    } else {
-        let path = pick(move opts)?
-        if path.is_empty() { return 130 }
-        std.sys.Stdio.write_out("$path\n")?
-    }
+    std.sys.Stdio.write_out(output)?
     0
-}
-
-priv fn io_message(kind: std.sys.IoKind, path: str) -> str {
-    if path == "/dev/tty" {
-        return "a controlling terminal is required (use --list for noninteractive output)"
-    }
-    let reason = kind.message()
-    if path.is_empty() || terminal.has_term_hazard(path) { return reason }
-    "$path: $reason"
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         run() catch {
             std.sys.IoError { kind, path } => {
-                std.sys.Stdio.eprintln("workspace-launcher: ${io_message(kind, path)}")
+                let reason = if path == "/dev/tty" {
+                    "a controlling terminal is required (use --list for noninteractive output)"
+                } else if path.is_empty() || terminal.has_term_hazard(path) { kind.message() }
+                else { "$path: ${kind.message()}" }
+                std.sys.Stdio.eprintln("workspace-launcher: $reason")
                 1
             },
             usage => {

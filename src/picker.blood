@@ -39,14 +39,14 @@ priv fn selected(p: Picker) -> str {
     p.catalog.rows[p.hits[p.table.selected]].path.clone()
 }
 
-priv fn new_picker(move opts: Options) -> Picker needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
+priv fn new_picker(move opts: Options) -> Picker needs { ScanServices } fails { cli.Usage, std.sys.IoError } {
     let query = tui.TextInputState.single_line().with_text(std.mem.take(mut opts.query))
     let p = Picker { opts, query }
     reload(mut p)?
     p
 }
 
-priv fn reload(mut p: Picker) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env }
+priv fn reload(mut p: Picker) needs { ScanServices }
     fails { cli.Usage, std.sys.IoError } {
     let catalog = scan(p.opts)?
     let keep = selected(p)
@@ -64,7 +64,7 @@ priv fn reload(mut p: Picker) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env }
 
 // Apply a batch of edits once, before navigation or acceptance needs the results.
 priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str>
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
+    needs { ScanServices } {
     let changed = false
     loop {
         let action = match terminal.decode(mut s.stream, s.bytes.view_of(), now) {

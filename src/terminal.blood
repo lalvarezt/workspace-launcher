@@ -1,5 +1,7 @@
 namespace launcher
 
+priv bundle TerminalServices = { std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+
 priv const CSI: str = "\u{1b}["
 priv const BRACKETED_PASTE: u64 = 2004
 priv const MODE_RESET: u8 = 2
@@ -46,7 +48,7 @@ priv fn dismiss(tty: std.os.Fd, mut s: Screen) needs { std.sys.Fs } fails { std.
 }
 
 priv fn pick(move opts: Options) -> str
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    needs { ScanServices, TerminalServices }
     fails { cli.Usage, std.sys.IoError } {
     // Scan workers must inherit the signal mask so cleanup runs on the TTY thread.
     let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?

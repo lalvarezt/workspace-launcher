@@ -1,6 +1,6 @@
 namespace launcher
 
-priv fn keys(mut p: Picker, text: str) -> Option<str> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
+priv fn keys(mut p: Picker, text: str) -> Option<str> needs { ScanServices } {
     let screen = Screen {}
     screen.bytes.push_str(text)
     input(mut p, mut screen, 0)
