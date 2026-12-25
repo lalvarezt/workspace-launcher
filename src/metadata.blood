@@ -1,5 +1,9 @@
 namespace launcher
 
+// Both a gitdir pointer and HEAD should be a single short line. Bound the
+// read and reject symlinks so a malformed checkout cannot stall the picker.
+priv const GIT_FILE_LIMIT: u64 = 4 * 1024
+
 priv struct Head {
     priv label: str = ""
     priv worktree: bool = false
@@ -9,26 +13,30 @@ priv fn read_head(path: str) -> Head needs { std.sys.Fs } fails { git.Error, std
     // The folder itself must be a checkout. Full discovery walks parents
     // and resolves the common repository and config for every worktree.
     let dot = std.path.join(path, ".git")
-    let kind = std.sys.Fs.stat(dot)?.kind
-    let dir = match kind {
-        .Dir => dot,
+    let (dir, worktree) = match std.sys.Fs.stat(dot)?.kind {
+        .Dir => (dot, false),
         .File => {
-            let link = std.sys.Fs.read_regular_bounded_nofollow(dot, 4096)?
+            let link = std.sys.Fs.read_regular_bounded_nofollow(dot, GIT_FILE_LIMIT)?
             let target = std.text.strip_prefix((link.to_str() ?? "").trim(), "gitdir: ") ?? ""
             if target.is_empty() || terminal.has_term_hazard(target) { return Head {} }
-            std.path.join(path, target)
+            // Submodules also use gitdir files. Only a linked checkout points
+            // directly into Git's worktrees/<id> directory.
+            let dir = std.path.join(path, target)
+            let parent = std.path.parent_view(dir) ?? ""
+            let linked = std.path.file_name_view(parent) == .Some("worktrees")
+            (dir, linked)
         },
         .Symlink | .Other => return Head {},
     }
-    let head = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, "HEAD"), 4096)?
-    let raw = head.view_of()
+    // Try both object formats for detached HEADs without opening the repository config.
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, "HEAD"), GIT_FILE_LIMIT)?
     let reference = git.refs.parse_loose_ref(.Sha1, raw) ?? git.refs.parse_loose_ref(.Sha256, raw)?
     let label = match reference {
-        .Direct(oid) => oid.short_hex(7),
+        .Direct(oid) => oid.short_hex(7), // Git's conventional short display
         .Symbolic(target) => {
             let name = std.text.strip_prefix(target, "refs/heads/") ?? std.text.strip_prefix(target, "refs/") ?? ""
             if !terminal.has_term_hazard(name) { name } else { "" }
         },
     }
-    Head { label, worktree: kind == .File && dir.contains("/worktrees/") }
+    Head { label, worktree }
 }
