@@ -1,7 +1,7 @@
 namespace launcher
 
 priv fn run() -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.sys.Clock }
+    needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.sys.Clock }
     fails { cli.Usage, std.sys.IoError } {
     let opts = cli.try_parse_env_as<Options>("", "")?
     if opts.mode is .Some(mode) && mode != .List {
@@ -39,7 +39,7 @@ priv fn io_message(kind: std.sys.IoKind, path: str) -> str {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         run() catch {
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln("workspace-launcher: ${io_message(kind, path)}")

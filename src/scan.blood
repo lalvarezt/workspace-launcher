@@ -1,12 +1,12 @@
 namespace launcher
 
 priv struct Workspace {
-    priv path: str
+    priv path: str = ""
     priv name: str
     priv root: u64
-    priv modified: std.time.Timestamp
-    priv current: bool
-    priv head: Head
+    priv modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    priv current: bool = false
+    priv head: Head = Head {}
     priv language: str = ""
 }
 
@@ -35,43 +35,48 @@ priv fn label_roots(mut roots: [Root]) {
     }
 }
 
-priv fn directory(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-}
-
-priv fn still_directory(path: str) -> bool needs { std.sys.Fs } {
-    let info = directory(path) catch { std.sys.IoError { .. } => return false }
-    info.kind == .Dir
+priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    if info.kind == .Symlink {
+        info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
+    }
+    if info.kind == .Dir { .Some(info) } else { .None }
 }
 
 priv fn scan(paths: [str], git: bool) -> (Vec<Root>, Vec<Workspace>)
-    needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, std.sys.IoError } {
+    needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } fails { cli.Usage, std.sys.IoError } {
     let dirs = root_paths(paths)?
     let roots = [Root { path: dir.clone(), label: std.path.file_name(dir) ?? "/" } for dir in dirs.items_view()]
     label_roots(mut roots)
     let rows: Vec<Workspace> = []
     let cwd = std.sys.Fs.stat(".")?
+    // A single chunk runs inline. Preserve root order even when reads finish out of order.
+    let listings = std.tasks.par_map_dynamic(roots, 128) { root => try std.sys.Fs.list(root.path) }
     for root in 0..roots.len() {
-        let start = rows.len()
-        let entries = std.sys.Fs.list(roots[root].path)?
-        for entry in entries {
-            if !(entry.kind is .Dir | .Symlink) || !safe_text(entry.name) {
-                continue
-            }
-            let path = std.path.join(roots[root].path, entry.name)
-            let info = directory(path) catch { std.sys.IoError { .. } => continue }
-            if info.kind != .Dir {
-                continue
-            }
-            let head = if git { read_head(path) ?? Head {} } else { Head {} }
-            rows.push(Workspace {
-                root, current: info.dev == cwd.dev && info.inode == cwd.inode
-                modified: info.modified
-                name: entry.name.clone()
-                path, head
-            })
+        let entries = match listings[root] {
+            .Ok(items) => items,
+            .Err(err) => fail err.clone(),
         }
-        roots[root].count = rows.len() - start
+        rows.reserve(entries.len())
+        for entry in entries {
+            if !(entry.kind is .Dir | .Symlink) || !safe_text(entry.name) { continue }
+            rows.push(Workspace { root, name: entry.name.clone() })
+        }
+    }
+    std.tasks.par_for_chunks_mut(mut rows, 256) { _, mut chunk =>
+        for row in mut chunk {
+            let path = std.path.join(roots[row.root].path, row.name)
+            let .Some(info) = directory(path) else { continue }
+            row.path = move path
+            row.current = info.dev == cwd.dev && info.inode == cwd.inode
+            row.modified = info.modified
+            if git { row.head = read_head(row.path) ?? Head {} }
+        }
+    }
+    rows.retain { row =>
+        if row.path.is_empty() { return false }
+        roots[row.root].count += 1
+        true
     }
     rows.sort_by { a, b =>
         if a.modified == b.modified { std.text.cmp(a.path, b.path) }

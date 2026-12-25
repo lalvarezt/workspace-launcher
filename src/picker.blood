@@ -39,13 +39,13 @@ priv fn selected(p: Picker) -> str {
     p.rows[p.hits[p.table.selected].index].path.clone()
 }
 
-priv fn new_picker(opts: Options) -> Picker needs { std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
+priv fn new_picker(opts: Options) -> Picker needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
     let p = Picker { query: tui.TextInputState.single_line().with_text(opts.query.clone()) }
     reload(mut p, opts, 0)?
     p
 }
 
-priv fn reload(mut p: Picker, opts: Options, height: u64) needs { std.sys.Fs, std.sys.Env }
+priv fn reload(mut p: Picker, opts: Options, height: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env }
     fails { cli.Usage, std.sys.IoError } {
     let (roots, rows) = scan(opts.roots, opts.git)?
     let keep = selected(p)
@@ -65,7 +65,7 @@ priv fn reload(mut p: Picker, opts: Options, height: u64) needs { std.sys.Fs, st
 }
 
 priv fn act(mut p: Picker, action: Action, height: u64, opts: Options) -> Option<str>
-    needs { std.sys.Fs, std.sys.Env } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     p.notice = ""
     match action {
         .Cancel => return .Some(""),
@@ -73,7 +73,7 @@ priv fn act(mut p: Picker, action: Action, height: u64, opts: Options) -> Option
             if action == .Accept {
                 let path = selected(p)
                 if path.is_empty() { return .None }
-                if still_directory(path) { return .Some(move path) }
+                if directory(path).is_some() { return .Some(move path) }
                 p.notice = "That folder is no longer available"
             }
             reload(mut p, opts, height) catch {
@@ -90,7 +90,7 @@ priv fn act(mut p: Picker, action: Action, height: u64, opts: Options) -> Option
 
 // Filter once per batch of edits, before the next navigation or selection.
 priv fn input(mut p: Picker, mut stream: terminal.InputStream, bytes: std.bytes.Bytes, now: u64,
-    height: u64, opts: Options, mut screen: Screen) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    height: u64, opts: Options, mut screen: Screen) -> Option<str> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     let changed = false
     loop {
         let event = terminal.decode(mut stream, bytes.view_of(), now)
@@ -129,13 +129,14 @@ priv fn input(mut p: Picker, mut stream: terminal.InputStream, bytes: std.bytes.
 }
 
 priv fn pick(opts: Options) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals }
     fails { cli.Usage, std.sys.IoError } {
+    // Scan workers must inherit the signal mask so cleanup runs on the TTY thread.
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
+    defer std.sys.Signals.close(move signals)?
     let p = new_picker(opts)?
     let tty = std.sys.Fs.open("/dev/tty", .ReadWrite)?
     defer std.sys.Fs.close(move tty)?
-    let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
-    defer std.sys.Signals.close(move signals)?
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll)?
     let read = std.sys.Interest.of(.Readable)

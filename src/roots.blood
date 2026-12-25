@@ -27,13 +27,13 @@ priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs }
                 if !walk.glob_at(part, 0, entry.name, 0, .Sensitive) { continue }
                 let child = std.path.join(parent, entry.name)
                 if entry.kind == .Dir { next.push(move child) }
-                else if still_directory(child) { next.push(std.sys.Fs.resolve(child)?) }
+                else if directory(child).is_some() { next.push(std.sys.Fs.resolve(child)?) }
             }
         }
         dirs = move next
     }
     if literal {
-        dirs.retain { dir => still_directory(dir) }
+        dirs.retain { dir => directory(dir).is_some() }
         for dir in mut dirs { dir = std.sys.Fs.resolve(dir)? }
     }
     dirs

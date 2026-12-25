@@ -1,7 +1,7 @@
 namespace launcher
 
 test "Ctrl-R filters by root and F5 keeps it when roots change order" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
         let opts = Options { roots: ["/work", "/src"], query: "app" }
         std.sys.Fs.make_dir_all("/work/app")?
         std.sys.Fs.make_dir_all("/work/docs")?
@@ -19,7 +19,7 @@ test "Ctrl-R filters by root and F5 keeps it when roots change order" {
 }
 
 test "accept ignores a folder removed after the scan" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
         let opts = Options { roots: ["/src"] }
         std.sys.Fs.make_dir_all("/src/app")?
         let p = new_picker(opts)?
