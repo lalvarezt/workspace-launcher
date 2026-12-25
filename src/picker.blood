@@ -6,15 +6,20 @@ priv struct Picker {
     priv active_root: Option<u64> = .None
     priv query: tui.TextInputState
     priv ranked: Vec<u64> = []
-    priv hits: Vec<u64> = []
+    priv root_hits: Vec<u64> = []
     priv table: tui.kit.TableState = tui.kit.TableState.new()
     priv notice: str = ""
 }
 
+// Ctrl-R narrows the existing ranking. All roots can borrow it directly.
+priv fn hits(p: Picker) -> [u64] from { p } {
+    if p.active_root.is_some() { p.root_hits.view_of() } else { p.ranked.view_of() }
+}
+
 priv fn show_root(mut p: Picker) {
-    p.hits = if p.active_root is .Some(root) {
+    p.root_hits = if p.active_root is .Some(root) {
         [i for i in p.ranked if p.catalog.rows[i].root == root]
-    } else { p.ranked.clone() }
+    } else { [] }
     p.table = tui.kit.TableState.new()
 }
 
@@ -26,6 +31,7 @@ priv fn filter(mut p: Picker) {
 priv fn next_root(mut p: Picker) {
     if p.catalog.roots.len() < 2 { return }
     let start = if p.active_root is .Some(i) { i + 1 } else { 0 }
+    // A nonempty root stays reachable even when the query hides all its folders.
     p.active_root = for i in start..p.catalog.roots.len() {
         if p.catalog.roots[i].count > 0 { break .Some(i) }
     } else { .None }
@@ -33,8 +39,9 @@ priv fn next_root(mut p: Picker) {
 }
 
 priv fn selected(p: Picker) -> str {
-    if p.hits.is_empty() { return "" }
-    p.catalog.rows[p.hits[p.table.selected]].path.clone()
+    let indices = hits(p)
+    if indices.is_empty() { return "" }
+    p.catalog.rows[indices[p.table.selected]].path.clone()
 }
 
 priv fn new_picker(move opts: Options) -> Picker needs { ScanServices } fails { cli.Usage, std.sys.IoError } {
@@ -46,22 +53,26 @@ priv fn new_picker(move opts: Options) -> Picker needs { ScanServices } fails { 
 
 priv fn reload(mut p: Picker) needs { ScanServices }
     fails { cli.Usage, std.sys.IoError } {
+    // A failed refresh must leave the old table and its indices usable.
     let catalog = scan(p.opts)?
     let keep = selected(p)
     // A glob can give the same root a different index after a refresh.
     if p.active_root is .Some(i) {
         let path = p.catalog.roots[i].path
-        p.active_root = if catalog.roots.len() > 1 { catalog.roots.find_index { root => root.count > 0 && root.path == path } } else { .None }
+        p.active_root = if catalog.roots.len() > 1 {
+            catalog.roots.find_index { root => root.count > 0 && root.path == path }
+        } else { .None }
     }
     p.catalog = move catalog
     filter(mut p)
-    if !keep.is_empty() && p.hits.find_index({ i => p.catalog.rows[i].path == keep }) is .Some(i) {
+    if !keep.is_empty() && hits(p).find_index({ i => p.catalog.rows[i].path == keep }) is .Some(i) {
         p.table.selected = i
     }
 }
 
 priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { ScanServices } {
     loop {
+        // Rank a batch of edits once, before a following move or Enter uses the table.
         let before = p.query.rev()
         let action = next_action(mut s, mut p.query, now)
         let edited = p.query.rev() != before
@@ -72,6 +83,7 @@ priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { Sca
             .Cancel => return .Some(""),
             .Accept | .Refresh => {
                 if action is .Accept {
+                    // The folder may have disappeared while the picker was open.
                     let path = selected(p)
                     if path.is_empty() { continue }
                     if directory(path).is_some() { return .Some(move path) }
@@ -82,7 +94,7 @@ priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { Sca
                     cli.Usage { .. } | std.sys.IoError { .. } => p.notice = "Could not refresh the workspace roots",
                 }
             },
-            .Move(n) => { let _ = p.table.move_by(n, p.hits.len(), s.layout.height) },
+            .Move(n) => { let _ = p.table.move_by(n, hits(p).len(), s.layout.height) },
             .NextRoot => next_root(mut p),
         }
     }

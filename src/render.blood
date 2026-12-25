@@ -33,14 +33,14 @@ priv fn ink(index: u8) -> terminal.Style { terminal.style_fg(terminal.palette(in
 priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } {
     let l = s.layout
     let now = std.sys.Clock.wall()
-    let count = p.hits.len()
+    let count = hits(p).len()
     // A resize or F5 can put the selected row outside the old viewport.
     p.table.clamp(count, l.height)
     let (start, end) = p.table.visible_bounds(count, l.height)
     let first: u64 = if l.boxed { 4 } else { 1 }
     let right = if l.boxed { s.grid.cols - 2 } else { s.grid.cols }
     for pos in start..end {
-        let i = p.hits[pos]
+        let i = hits(p)[pos]
         if l.language > 0 && p.catalog.rows[i].language.text.is_empty() {
             p.catalog.rows[i].language = language(p.catalog.rows[i].path)
         }
@@ -135,7 +135,7 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
     }
     let l = s.layout
     terminal.clear(mut s.grid)
-    let count = p.hits.len()
+    let count = hits(p).len()
     let total = if p.active_root is .Some(i) { p.catalog.roots[i].count } else { p.catalog.rows.len() }
     let inset: u64 = if l.boxed { 2 } else { 0 }
     let width = s.grid.cols - 2 * inset

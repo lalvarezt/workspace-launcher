@@ -34,8 +34,11 @@ marks the current directory.
 | Ctrl-R | Cycle through nonempty roots and back to **All roots**, keeping the query |
 | Enter or Ctrl-J | Open the selected folder |
 | Ctrl-U / Ctrl-K | Delete to the start or end of the query |
-| F5 | Refresh folders and roots |
+| F5 | Rescan and keep the selected folder if it still matches |
 | Esc | Cancel and restore the command line |
+
+F5 returns to **All roots** if the active root becomes empty or drops out
+of a glob. If the scan fails, the picker keeps the previous results.
 
 ## Choose folders
 
