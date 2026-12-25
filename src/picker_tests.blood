@@ -33,6 +33,17 @@ test "Ctrl-R filters by root and F5 keeps it when roots change order" {
     }
 }
 
+test "root cycling uses the latest query and skips empty directories" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/work/alpha")?
+        std.sys.Fs.make_dir_all("/empty")?
+        std.sys.Fs.make_dir_all("/src/beta")?
+        let p = new_picker(Options { roots: ["/work", "/empty", "/src"] })?
+        assert keys(mut p, "\u{12}beta\r").is_none()
+        assert keys(mut p, "\u{12}\r") == .Some("/src/beta")
+    }
+}
+
 test "accept ignores a folder removed after the scan" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
         let opts = Options { roots: ["/src"] }

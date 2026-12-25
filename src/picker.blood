@@ -5,18 +5,24 @@ priv struct Picker {
     priv catalog: Catalog = Catalog {}
     priv active_root: Option<u64> = .None
     priv query: tui.TextInputState
-    priv hits: Vec<fuzzy.Ranked> = []
+    priv ranked: Vec<fuzzy.Ranked> = []
+    priv hits: Vec<u64> = []
     priv table: tui.kit.TableState = tui.kit.TableState.new()
     priv notice: str = ""
 }
 
-priv fn filter(mut p: Picker) {
-    let hits = search(mut p.catalog, p.query.text())
-    if p.active_root is .Some(i) {
-        hits.retain { hit => p.catalog.rows[hit.index].root == i }
+priv fn show_root(mut p: Picker) {
+    p.hits.clear()
+    for hit in p.ranked {
+        if p.active_root is .Some(i) && p.catalog.rows[hit.index].root != i { continue }
+        p.hits.push(hit.index)
     }
-    p.hits = move hits
     p.table = tui.kit.TableState.new()
+}
+
+priv fn filter(mut p: Picker) {
+    p.ranked = search(mut p.catalog, p.query.text())
+    show_root(mut p)
 }
 
 priv fn next_root(mut p: Picker) {
@@ -25,12 +31,12 @@ priv fn next_root(mut p: Picker) {
     p.active_root = for i in start..p.catalog.roots.len() {
         if p.catalog.roots[i].count > 0 { break .Some(i) }
     } else { .None }
-    filter(mut p)
+    show_root(mut p)
 }
 
 priv fn selected(p: Picker) -> str {
     if p.hits.is_empty() { return "" }
-    p.catalog.rows[p.hits[p.table.selected].index].path.clone()
+    p.catalog.rows[p.hits[p.table.selected]].path.clone()
 }
 
 priv fn new_picker(move opts: Options) -> Picker needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
@@ -51,7 +57,7 @@ priv fn reload(mut p: Picker) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env }
     }
     p.catalog = move catalog
     filter(mut p)
-    if !keep.is_empty() && p.hits.find_index({ hit => p.catalog.rows[hit.index].path == keep }) is .Some(i) {
+    if !keep.is_empty() && p.hits.find_index({ i => p.catalog.rows[i].path == keep }) is .Some(i) {
         p.table.selected = i
     }
 }

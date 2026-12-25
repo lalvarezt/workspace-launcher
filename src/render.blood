@@ -37,7 +37,7 @@ priv fn panel(mut g: terminal.Grid, top: u64, height: u64, title: str, accent: u
 
 priv fn draw_row(mut s: Screen, p: Picker, pos: u64, now: std.time.Timestamp) {
     let l = s.layout
-    let row = p.catalog.rows[p.hits[pos].index]
+    let row = p.catalog.rows[p.hits[pos]]
     let y = pos - p.table.offset + (if l.boxed { 4 } else { 1 })
     let x: u64 = if l.boxed { 1 } else { 0 }
     let style = terminal.default_style()
@@ -151,7 +151,7 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
     p.table.clamp(count, l.height)
     let (start, end) = p.table.visible_bounds(count, l.height)
     for pos in start..end {
-        let i = p.hits[pos].index
+        let i = p.hits[pos]
         if l.language > 0 && p.catalog.rows[i].language.text.is_empty() {
             p.catalog.rows[i].language = language(p.catalog.rows[i].path)
         }
