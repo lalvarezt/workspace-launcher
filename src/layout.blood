@@ -66,13 +66,16 @@ priv fn resize(mut s: Screen, p: Picker, size: std.sys.Winsize) {
     s.layout = l
 }
 
-priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
-
 priv fn age(now: std.time.Timestamp, modified: std.time.Timestamp) -> str {
     let minutes = std.num.max(0, std.time.between(modified, now).ns / std.time.seconds(60).ns).to_u64()
     let hours = minutes / 60
     let days = hours / 24
     // Three-digit days no longer fit beside hours and minutes.
     if days > 99 { return "${days}d" }
-    "${two_digits(days)}d ${two_digits(hours % 24)}h ${two_digits(minutes % 60)}m"
+    let text = ""
+    for (n, unit) in [(days, "d "), (hours % 24, "h "), (minutes % 60, "m")] {
+        text.push_u64_pad_start(n, 2, std.text.Char('0'))
+        text.push(unit)
+    }
+    text
 }
