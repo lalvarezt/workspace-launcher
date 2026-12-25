@@ -1,32 +1,23 @@
-# Launcher benchmarks
+# When the launcher reads the filesystem
 
-Measure release builds on the same machine and compare output byte for byte
-before timing. The baseline is `cf8975d` with Blood 0.0.22 on Linux x86-64.
-Production size is 1,047 lines in `src/*.blood` excluding `*_tests.blood`,
-or 947 lines excluding blank lines and full-line Blood comments.
+The picker takes a snapshot when it opens. It prepares folder names, root
+labels and, unless disabled, Git branches up front so the first keystroke
+can search them without another scan. Language badges only affect display.
+When the language column is visible, the picker checks each displayed
+folder once and remembers missing badges too.
 
-## Workloads
+An unfiltered `--list` needs only paths and modification times. A filtered
+list uses the same search text and ranking as the picker. Neither list mode
+needs language badges or a terminal.
 
-- **Flat** uses 2,048 folders named `project-NNNN` under one root. Every
-  third Git HEAD points to `feat/search-NNNN`. The others point to `main`.
-- **Glob** uses 2,048 roots named `project-NNNN` under a quoted `groups/*`.
-  Each contains one linked worktree named `feature-NNNN` on `feat/search-NNNN`.
+## Keeping the picker responsive
 
-Use warm filesystem caches. Time `--list` and `--list -q search` with
-`hyperfine -N`. For the picker use a 110 × 36 pseudo-terminal, redirect
-stdout, reply to the paste and cursor probes with paste off and position
-1,1, then type `search` at the first frame. Measure from exec to the
-first frame and from input to the updated frame separately.
+A single directory can hold many checkouts. A worktree glob can instead
+produce many directories with one checkout each. The scan distributes work
+at both levels and runs small batches on the calling thread. Sorting by
+modification time and then path keeps worker timing out of the results.
 
-## Baseline
-
-Median wall time in milliseconds over 15 runs.
-
-| Workload | List | Filtered list | First frame | Search |
-| --- | ---: | ---: | ---: | ---: |
-| Flat | 3.36 | 7.72 | 7.18 | 0.39 |
-| Glob | 47.98 | 54.34 | 54.54 | 0.68 |
-
-The glob scan made 22,528 `readlink` calls to resolve the same ancestors
-repeatedly. Deduplication and root labels both compared all root pairs.
-Without a cursor reply the picker also waited 40 ms after scanning.
+Typing changes the ranking. Switching roots only narrows that ranking, so
+Ctrl-R can reuse it. F5 replaces the snapshot only after a successful scan.
+The picker checks the selected directory again on Enter because it may have
+disappeared since the scan.
