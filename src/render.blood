@@ -80,9 +80,9 @@ priv fn visible_rows(mut p: Picker, l: Layout) needs { std.sys.Fs } {
     let (first, end) = p.table.visible_bounds(p.hits.len(), l.height)
     for i in first..end {
         let index = p.hits[i].index
-        if p.rows[index].language.is_empty() {
-            let name = language(p.rows[index].path)
-            p.rows[index].language = move name
+        if p.catalog.rows[index].language.is_empty() {
+            let name = language(p.catalog.rows[index].path)
+            p.catalog.rows[index].language = move name
         }
     }
 }
@@ -91,7 +91,7 @@ priv fn footer(mut g: terminal.Grid, p: Picker, l: Layout) {
     let y = g.rows - 1
     let x: u64 = 1
     if l.badge > 0 {
-        let root = if p.active_root is .Some(i) { p.roots[i].label } else { ALL_ROOTS }
+        let root = if p.active_root is .Some(i) { p.catalog.roots[i].label } else { ALL_ROOTS }
         let text = ui.tokens.fit(root, l.badge - 2, .Right)
         let offset = (l.badge - std.text.str_width(text)) / 2
         let badge = terminal.style_fg_bg(terminal.palette(235), terminal.palette(151))
@@ -148,6 +148,6 @@ priv fn draw(mut g: terminal.Grid, p: Picker, l: Layout, now: std.time.Timestamp
     let (start, end) = p.table.visible_bounds(count, l.height)
     for pos in start..end {
         let index = p.hits[pos].index
-        draw_row(mut g, first + pos - start, p.rows[index], p.roots, l, now, pos == p.table.selected)
+        draw_row(mut g, first + pos - start, p.catalog.rows[index], p.catalog.roots, l, now, pos == p.table.selected)
     }
 }

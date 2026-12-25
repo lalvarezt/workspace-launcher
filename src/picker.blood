@@ -1,42 +1,40 @@
 namespace launcher
 
 priv struct Picker {
-    priv roots: Vec<Root> = []
+    priv catalog: Catalog = Catalog {}
     priv active_root: Option<u64> = .None
-    priv rows: Vec<Workspace> = []
     priv widths: Widths = Widths {}
     priv query: tui.TextInputState
-    priv index: Search = Search {}
     priv hits: Vec<fuzzy.Ranked> = []
     priv table: tui.kit.TableState = tui.kit.TableState.new()
     priv notice: str = ""
 }
 
 priv fn folder_count(p: Picker) -> u64 {
-    if p.active_root is .Some(i) { p.roots[i].count } else { p.rows.len() }
+    if p.active_root is .Some(i) { p.catalog.roots[i].count } else { p.catalog.rows.len() }
 }
 
 priv fn filter(mut p: Picker) {
-    let hits = search(mut p.index, p.rows, p.roots, p.query.text())
+    let hits = search(mut p.catalog, p.query.text())
     if p.active_root is .Some(i) {
-        hits.retain { hit => p.rows[hit.index].root == i }
+        hits.retain { hit => p.catalog.rows[hit.index].root == i }
     }
     p.hits = move hits
     p.table = tui.kit.TableState.new()
 }
 
 priv fn next_root(mut p: Picker) {
-    if p.roots.len() < 2 { return }
+    if p.catalog.roots.len() < 2 { return }
     let start = if p.active_root is .Some(i) { i + 1 } else { 0 }
-    p.active_root = for i in start..p.roots.len() {
-        if p.roots[i].count > 0 { break .Some(i) }
+    p.active_root = for i in start..p.catalog.roots.len() {
+        if p.catalog.roots[i].count > 0 { break .Some(i) }
     } else { .None }
     filter(mut p)
 }
 
 priv fn selected(p: Picker) -> str {
     if p.hits.is_empty() { return "" }
-    p.rows[p.hits[p.table.selected].index].path.clone()
+    p.catalog.rows[p.hits[p.table.selected].index].path.clone()
 }
 
 priv fn new_picker(opts: Options) -> Picker needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
@@ -47,19 +45,17 @@ priv fn new_picker(opts: Options) -> Picker needs { std.tasks.Tasks, std.sys.Fs,
 
 priv fn reload(mut p: Picker, opts: Options, height: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env }
     fails { cli.Usage, std.sys.IoError } {
-    let (roots, rows) = scan(opts.roots, opts.git)?
+    let catalog = scan(opts)?
     let keep = selected(p)
     // A glob can give the same root a different index after a refresh.
     if p.active_root is .Some(i) {
-        let path = p.roots[i].path
-        p.active_root = if roots.len() > 1 { roots.find_index { root => root.count > 0 && root.path == path } } else { .None }
+        let path = p.catalog.roots[i].path
+        p.active_root = if catalog.roots.len() > 1 { catalog.roots.find_index { root => root.count > 0 && root.path == path } } else { .None }
     }
-    p.roots = move roots
-    p.rows = move rows
-    p.widths = measure(p.rows, p.roots)
-    p.index.lines.clear()
+    p.catalog = move catalog
+    p.widths = measure(p.catalog.rows, p.catalog.roots)
     filter(mut p)
-    if !keep.is_empty() && p.hits.find_index({ hit => p.rows[hit.index].path == keep }) is .Some(i) {
+    if !keep.is_empty() && p.hits.find_index({ hit => p.catalog.rows[hit.index].path == keep }) is .Some(i) {
         p.table.select(i, p.hits.len(), height)
     }
 }
@@ -166,7 +162,7 @@ priv fn pick(opts: Options) -> str
             size = current
             let cols: u64 = if size.cols == 0 { 80 } else { size.cols.to_u64() }
             let lines: u64 = if size.rows == 0 { 24 } else { size.rows.to_u64() }
-            let l = layout(cols, lines, p.rows.len(), p.widths, opts)
+            let l = layout(cols, lines, p.catalog.rows.len(), p.widths, opts)
             height = l.height
             visible_rows(mut p, l)
             frame(mut screen, p, l, std.sys.Clock.wall())

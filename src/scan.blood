@@ -43,11 +43,12 @@ priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     if info.kind == .Dir { .Some(info) } else { .None }
 }
 
-priv fn scan(paths: [str], git: bool) -> (Vec<Root>, Vec<Workspace>)
+priv fn scan(opts: Options) -> Catalog
     needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } fails { cli.Usage, std.sys.IoError } {
-    let dirs = root_paths(paths)?
+    let searchable = opts.mode != .Some(.List) || !opts.query.trim().is_empty()
+    let dirs = root_paths(opts.roots)?
     let roots = [Root { path: dir.clone(), label: std.path.file_name(dir) ?? "/" } for dir in dirs.items_view()]
-    label_roots(mut roots)
+    if searchable { label_roots(mut roots) }
     let rows: Vec<Workspace> = []
     let cwd = std.sys.Fs.stat(".")?
     // A single chunk runs inline. Preserve root order even when reads finish out of order.
@@ -70,7 +71,7 @@ priv fn scan(paths: [str], git: bool) -> (Vec<Root>, Vec<Workspace>)
             row.path = move path
             row.current = info.dev == cwd.dev && info.inode == cwd.inode
             row.modified = info.modified
-            if git { row.head = read_head(row.path) ?? Head {} }
+            if searchable && opts.git { row.head = read_head(row.path) ?? Head {} }
         }
     }
     rows.retain { row =>
@@ -82,5 +83,11 @@ priv fn scan(paths: [str], git: bool) -> (Vec<Root>, Vec<Workspace>)
         if a.modified == b.modified { std.text.cmp(a.path, b.path) }
         else { b.modified.cmp(a.modified) }
     }
-    (roots, rows)
+    let lines: Vec<str> = if searchable {
+        std.tasks.par_map_dynamic(rows, 256) { row =>
+            let root = roots[row.root].label
+            if row.head.label.is_empty() { "${row.name} $root" } else { "${row.name} ${row.head.label} $root" }
+        }
+    } else { [] }
+    Catalog { roots, rows, lines }
 }
