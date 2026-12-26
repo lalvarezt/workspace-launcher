@@ -70,10 +70,11 @@ priv fn root_paths(paths: [str]) -> Vec<Root> needs { std.sys.Fs, std.sys.Env } 
         }
         // HOME is literal, even if it contains glob metacharacters.
         let tail = if from_home { path[1..].clone() } else { path.clone() }
-        let candidates: Vec<str> = if wildcard(tail) {
+        let literal = if from_home { "$home$tail" } else { path.clone() }
+        let candidates: Vec<str> = if wildcard(tail) && directory(literal).is_none() {
             let base = if from_home { home } else if path.starts_with("/") { "/" } else { "." }
             expand_pattern(base, tail)?
-        } else { [std.sys.Fs.resolve(if from_home { "$home$tail" } else { tail })?] }
+        } else { [std.sys.Fs.resolve(literal)?] }
         for root in move candidates {
             if terminal.has_term_hazard(root) { fail cli.refuse("error: a root path contains control characters") }
             let _ = dirs.insert(move root)

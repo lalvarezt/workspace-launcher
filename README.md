@@ -45,6 +45,7 @@ of a glob. If the scan fails, the picker keeps the previous results.
 The default root is `~/git-repos`. Set `WORKSPACE_LAUNCHER_ROOT` to a
 colon-separated list such as `~/git-repos:~/.t3/worktrees/*`. Each root
 contributes its immediate subdirectories. Explicit paths override this setting.
+The launcher expands a glob only if the exact path names no directory.
 
 ```sh
 workspace-launcher-cd ~/src ~/work       # Switch in the current shell
