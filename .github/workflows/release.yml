@@ -49,6 +49,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Test and build
         run: |
+          blood pkg fetch
           blood test
           blood check
           blood lint src
