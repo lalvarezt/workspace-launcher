@@ -4,7 +4,7 @@ priv bundle ScanServices = { std.tasks.Tasks, std.sys.Env, std.sys.Fs }
 
 // Thread startup costs more than a short scan. Above the cutoff, let the
 // task pool divide the work across the available CPUs.
-priv fn scan_map<T, U>(items: Vec<T>, f: |T| -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
+priv fn scan_map<T, U>(items: Vec<T>, f: T -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
     if items.len() <= 256 { items.map(f) } else { std.tasks.par_map(items, f) }
 }
 
@@ -58,7 +58,7 @@ priv fn scan(opts: Options) -> Catalog
                 let .Some(info) = directory(path) else { return Option.None }
                 let current = cwd.is_some() && info.file_id() == cwd
                 let head = if git { read_head(path) ?? Head {} } else { Head {} }
-                Option.Some(Workspace { path, root, current, modified: info.modified, head })
+                .Some(Workspace { path, root, current, modified: info.modified, head })
             }
         }
     }
