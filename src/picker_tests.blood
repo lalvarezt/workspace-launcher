@@ -1,10 +1,14 @@
 namespace launcher
 
-// Feed a terminal read through the real decoder, including any batched keys.
-priv fn keys(mut p: Picker, text: str) -> Option<str> needs { ScanServices } {
-    let screen = Screen {}
-    screen.bytes.push_str(text)
-    input(mut p, mut screen, 0)
+priv fn window(rows: u16) -> std.sys.Winsize {
+    std.sys.Winsize { rows, cols: 80, x_pixels: 0, y_pixels: 0 }
+}
+
+priv fn keys(mut p: Picker, mut s: Screen, text: str) -> Option<str> needs { ScanServices } {
+    s.bytes.push_str(text)
+    let result = input(mut p, mut s, 0)
+    terminal.compact_input(mut s.stream, mut s.bytes)
+    result
 }
 
 test "a paste, Down and Enter in one read select the second match" {
@@ -13,7 +17,8 @@ test "a paste, Down and Enter in one read select the second match" {
         std.sys.Fs.make_dir_all("/src/café1")?
         std.sys.Fs.make_dir_all("/src/café2")?
         let p = new_picker(Options { roots: ["/src"] })?
-        assert keys(mut p, "\u{1b}[200~café\u{1b}[201~\u{1b}[B\r") == .Some("/src/café2")
+        let s = new_screen(p, window(24))
+        assert keys(mut p, mut s, "\u{1b}[200~café\u{1b}[201~\u{1b}[B\r") == .Some("/src/café2")
     }
 }
 
@@ -25,10 +30,11 @@ test "Ctrl-R skips empty roots and F5 follows the selected root across glob chan
         std.sys.Fs.make_dir_all("/projects/zoo/app")?
         let p = new_picker(Options { roots: ["/projects/*"] })?
 
-        assert keys(mut p, "app\u{12}").is_none()
+        let s = new_screen(p, window(24))
+        assert keys(mut p, mut s, "app\u{12}").is_none()
         std.sys.Fs.make_dir_all("/projects/earlier/app")?
         // Down must stay on the only match in the refreshed root.
-        assert keys(mut p, "\u{1b}[15~\u{1b}[B\n") == .Some("/projects/work/app")
+        assert keys(mut p, mut s, "\u{1b}[15~\u{1b}[B\n") == .Some("/projects/work/app")
     }
 }
 
@@ -37,10 +43,48 @@ test "Enter rechecks the selection and offers the remaining folders if it disapp
         std.sys.Fs.make_dir_all("/work/app")?
         std.sys.Fs.make_dir_all("/src/app")?
         let p = new_picker(Options { roots: ["/work", "/src"], query: "app" })?
-        assert keys(mut p, "\u{12}").is_none()
+        let s = new_screen(p, window(24))
+        assert keys(mut p, mut s, "\u{12}").is_none()
         std.sys.Fs.remove_tree("/work/app")?
 
-        assert keys(mut p, "\r").is_none()
-        assert keys(mut p, "\r") == .Some("/src/app")
+        assert keys(mut p, mut s, "\r").is_none()
+        assert keys(mut p, mut s, "\r") == .Some("/src/app")
+    }
+}
+
+test "page navigation uses the visible height across scans and resizes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/src/a")?
+        let p = new_picker(Options { roots: ["/src"] })?
+        let s = new_screen(p, window(24))
+        for i in 0..9 { std.sys.Fs.make_dir_all("/src/b$i")? }
+        assert keys(mut p, mut s, "\u{1b}[15~\u{1b}[6~").is_none()
+        assert p.table.selected == 6
+        s.size = window(6)
+        resize(mut s, p)
+        assert keys(mut p, mut s, "\u{1b}[5~").is_none()
+        assert p.table.selected == 3
+    }
+}
+
+test "refresh feedback stays visible with the last good selection across layouts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Fs.make_dir_all("/src/app")?
+            let p = new_picker(Options { roots: ["/src"] })?
+            let s = new_screen(p, window(24))
+            std.sys.Fs.remove_tree("/src")?
+            assert keys(mut p, mut s, "\u{1b}[15~").is_none()
+            assert !p.notice.is_empty()
+            for size in [window(24), window(10), window(1)] {
+                s.size = size
+                resize(mut s, p)
+                frame(mut s, mut p)
+                let last = ""
+                for x in 0..s.grid.cols { last.push(terminal.cell_text(s.grid, x, s.grid.rows - 1)) }
+                assert last.contains(p.notice)
+                assert selected(p) == "/src/app"
+            }
+        }
     }
 }

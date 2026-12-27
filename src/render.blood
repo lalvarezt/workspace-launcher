@@ -6,7 +6,7 @@ priv const TEAL: u8 = 109
 priv const MUTED: u8 = 245
 priv const EDGE: u8 = 60
 
-// First match wins in a mixed project. The final entry caches a miss.
+// First match wins in a mixed project.
 priv const MARKERS: [(str, str, u8); 15] = [
     ("package.blood", "● Blood", 210), ("workspace.blood", "● Blood", 210),
     ("go.mod", "● Go", 81), ("Cargo.toml", "● Rust", 209), ("build.zig", "● Zig", 209),
@@ -17,10 +17,27 @@ priv const MARKERS: [(str, str, u8); 15] = [
     ("", "-", MUTED),
 ]
 
+priv fn language_badge(mut row: Workspace) -> (str, u8) needs { std.sys.Fs } {
+    // None means unprobed. Cache the final entry for a miss until the next scan.
+    if row.language_marker.is_none() {
+        row.language_marker = std.slice.find_index(MARKERS) { rule =>
+            let (file, _, _) = rule
+            file.is_empty() || (std.sys.Fs.exists(std.path.join(row.path, file)) ?? false)
+        }
+    }
+    let (_, label, color) = MARKERS[row.language_marker ?? (MARKERS.len() - 1)]
+    (label.clone(), color)
+}
+
 priv fn ink(index: u8) -> terminal.Style { terminal.style_fg(terminal.palette(index)) }
 
 priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } {
     let l = s.layout
+    if l.inset == 0 && !p.notice.is_empty() {
+        // Compact screens have no footer. Borrow the last row until the next action.
+        let _ = terminal.put_str_fit(mut s.grid, 0, l.height, s.grid.cols, p.notice, ink(GOLD), .Right)
+        l.height = l.height.saturating_sub(1)
+    }
     if l.height == 0 { return }
     let first = if l.inset > 0 { SEARCH_HEIGHT + 1 } else { 1 }
     let right = s.grid.cols - l.inset
@@ -36,21 +53,12 @@ priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Cloc
     let (start, end) = p.table.visible_bounds(count, l.height)
     for pos in start..end {
         let i = hits(p)[pos]
-        // Probe visible folders once. Scrolling back reuses the result until F5.
-        if l.language > 0 && p.catalog.rows[i].language_marker.is_none() {
-            let path = p.catalog.rows[i].path
-            p.catalog.rows[i].language_marker = std.slice.find_index(MARKERS) { rule =>
-                let (file, _, _) = rule
-                file.is_empty() || (std.sys.Fs.exists(std.path.join(path, file)) ?? false)
-            }
-        }
+        let (language, color) = if l.language > 0 { language_badge(mut p.catalog.rows[i]) } else { ("", MUTED) }
         let row = p.catalog.rows[i]
-        let (_, language, color) = MARKERS[row.language_marker ?? (MARKERS.len() - 1)]
         let y = first + pos - start
         let x = l.inset.saturating_sub(1)
         let style = terminal.default_style()
         if pos == p.table.selected {
-            // A gold bar and white name share a dark gray background.
             style = terminal.style_full(terminal.palette(GOLD), terminal.palette(236), terminal.ATTR_BOLD)
             terminal.clear_rect(mut s.grid, terminal.rect(x, y, s.grid.cols - 2 * x, 1), style)
             if s.grid.cols > 1 { let _ = terminal.put_str(mut s.grid, x, y, "▌", style) }
@@ -109,7 +117,6 @@ priv fn footer(mut s: Screen, p: Picker) {
         let badge_width = std.num.max(l.root - 1, ALL_ROOTS.len()) + 2
         let root = if p.active_root is .Some(i) { p.catalog.roots[i].label } else { ALL_ROOTS }
         let text = ui.tokens.fit(root, badge_width - 2, .Right)
-        // Dark text on pale green keeps the active root distinct from the hints.
         let badge = terminal.style_fg_bg(terminal.palette(235), terminal.palette(151))
         terminal.clear_rect(mut s.grid, terminal.rect(x, y, badge_width, 1), badge)
         let _ = terminal.put_str(mut s.grid, x + (badge_width - std.text.str_width(text)) / 2, y, text, badge)
@@ -156,9 +163,11 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
     }
     let y: u64 = if inset > 0 { 1 } else { 0 }
     let cursor = inset
-    if p.query.is_empty() {
+    // On a one-line terminal the notice temporarily occupies the prompt.
+    let show_query = s.layout.height > 0 || p.notice.is_empty()
+    if show_query && p.query.is_empty() {
         let _ = terminal.put_str_fit(mut s.grid, inset, y, width, "Type to filter", ink(MUTED), .Right)
-    } else {
+    } else if show_query {
         let text = p.query.text()
         let caret = p.query.caret()
         let style = terminal.default_style()
@@ -166,7 +175,7 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
         cursor = terminal.put_str_fit(mut s.grid, inset, y, width - 1, text[..caret], style, .Left)
         let _ = terminal.put_str_clipped(mut s.grid, cursor, y, inset + width - cursor, text[caret..], style)
     }
-    terminal.set_cursor(mut s.grid, cursor, y, true)
+    terminal.set_cursor(mut s.grid, cursor, y, show_query)
     draw_rows(mut s, mut p)
     let _ = terminal.diff(mut s.grid, mut s.encoder, mut s.out)
 }

@@ -89,10 +89,14 @@ priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { Sca
                     if directory(path).is_some() { return .Some(move path) }
                     p.notice = "That folder is no longer available"
                 }
-                s.size = .None
                 reload(mut p) catch {
-                    cli.Usage { .. } | std.sys.IoError { .. } => p.notice = "Could not refresh the workspace roots",
+                    cli.Usage { .. } | std.sys.IoError { .. } => {
+                        p.notice = "Could not refresh the workspace roots"
+                        continue
+                    },
                 }
+                // A page key in the same read needs the new result height.
+                resize(mut s, p)
             },
             .Move(n) => { let _ = p.table.move_by(n, hits(p).len(), s.layout.height) },
             .NextRoot => next_root(mut p),
