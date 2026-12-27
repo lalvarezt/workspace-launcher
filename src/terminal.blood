@@ -9,15 +9,6 @@ priv const CSI: str = "\u{1b}["
 priv const BRACKETED_PASTE: u64 = 2004
 priv const MODE_RESET: u8 = 2
 
-// Blood delivers CSI row;column R as Unknown. Zero means no valid reply yet.
-priv fn prompt_column(bytes: [u8]) -> u64 {
-    let report = std.text.from_utf8_slice(bytes) ?? ""
-    if !report.starts_with(CSI) || !report.ends_with("R") { return 0 }
-    let sep = report.find(";") ?? 0
-    if sep <= CSI.len() || (std.num.parse_u64(report[CSI.len()..sep]) ?? 0) == 0 { return 0 }
-    std.num.parse_u64(report[sep + 1..report.len() - 1]) ?? 0
-}
-
 priv struct Screen {
     priv size: Option<std.sys.Winsize> = .None
     priv layout: Layout = Layout {}

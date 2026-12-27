@@ -21,8 +21,12 @@ priv fn next_action(mut s: Screen, mut query: tui.TextInputState, now: u64) -> A
                 if end > 0 { let _ = query.paste(text[..end]) }
                 continue
             },
-            .Unknown(span) if s.column == 0 => {
-                s.column = prompt_column(s.bytes.view_span(span))
+            .Unknown(span) if s.column == 0 && s.stream.cursor.last_is_cpr => {
+                // The decoder validated CSI row;column R. Read just the column.
+                let report = s.bytes.view_span(span)
+                let .Some(sep) = std.bytes.find_byte_opt(report, ';') else { continue }
+                let at = sep + 1
+                s.column = std.bytes.parse_u64(report, 10, mut at) ?? 0
                 continue
             },
             .Mode { mode, value } if mode.to_u64() == BRACKETED_PASTE && !s.encoder.inline => {
