@@ -10,7 +10,7 @@ priv const BRACKETED_PASTE: u64 = 2004
 priv const MODE_RESET: u8 = 2
 
 priv struct Screen {
-    priv size: Option<std.sys.Winsize> = .None
+    priv size: std.sys.Winsize
     priv layout: Layout = Layout {}
     priv stream: terminal.InputStream = terminal.input_stream()
     priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -60,7 +60,7 @@ priv fn pick(move opts: Options) -> str
     }
     let mode = std.sys.Tty.raw_mode(tty)?
     defer std.sys.Tty.restore(tty, mode)?
-    let s = Screen {}
+    let s = new_screen(p, std.sys.Tty.winsize(tty)?)
     if !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() { s.encoder.depth = .Mono }
     defer dismiss(tty, mut s)?
 
@@ -84,6 +84,11 @@ priv fn pick(move opts: Options) -> str
 
         let received = std.sys.Clock.now()
         let redraw = !s.bytes.is_empty() || s.stream.deadline != 0
+        let current = std.sys.Tty.winsize(tty)?
+        if s.size != current {
+            s.size = current
+            resize(mut s, p)
+        } else if s.encoder.inline && !redraw { continue }
         if redraw {
             if input(mut p, mut s, received) is .Some(path) { return path }
             terminal.compact_input(mut s.stream, mut s.bytes)
@@ -93,10 +98,6 @@ priv fn pick(move opts: Options) -> str
             }
         }
         if !s.encoder.inline && s.column == 0 && received < report_deadline { continue }
-        let current = std.sys.Tty.winsize(tty)?
-        if s.size != .Some(current) {
-            resize(mut s, p, current)
-        } else if !redraw { continue }
         frame(mut s, mut p)
         std.sys.Fs.write_all(tty, s.out.view_of())?
     }

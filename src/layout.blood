@@ -13,9 +13,15 @@ priv struct Layout {
     priv language: u64 = 0
 }
 
+priv fn new_screen(p: Picker, size: std.sys.Winsize) -> Screen {
+    let s = Screen { size }
+    resize(mut s, p)
+    s
+}
+
 // Compute the columns on resize or rescan. Filtering never shifts the table.
-priv fn resize(mut s: Screen, p: Picker, size: std.sys.Winsize) {
-    s.size = .Some(size)
+priv fn resize(mut s: Screen, p: Picker) {
+    let size = s.size
     // A PTY can report zero before its first resize. Bound the grid on very wide screens.
     let cols: u64 = if size.cols == 0 { 80 } else { std.num.min(size.cols.to_u64(), 512) }
     let lines: u64 = if size.rows == 0 { 24 } else { size.rows.to_u64() }
