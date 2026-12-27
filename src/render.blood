@@ -138,9 +138,11 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
         if s.below_prompt { s.out.push_str("\r\n") }
         terminal.encoder_inline(mut s.encoder)
     }
+    fit_grid(mut s, p.notice)
     terminal.clear(mut s.grid)
     let inset = s.layout.inset
     let width = s.grid.cols - 2 * inset
+    let show_query = p.notice.is_empty() || s.grid.rows > 2
     if inset > 0 {
         let count = hits(p).len()
         let total = if p.active_root is .Some(i) { p.catalog.roots[i].count } else { p.catalog.rows.len() }
@@ -155,16 +157,15 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
             let _ = terminal.put_str(mut s.grid, x, top, " $label ", ink(accent))
         }
         footer(mut s, p)
-    } else if s.layout.notice_row is .Some(row) {
-        let text = if s.layout.height == 0 && !hits(p).is_empty() {
-            let folder = leaf(p.catalog.rows[hits(p)[p.table.selected]])
-            "$folder  ·  ${p.notice}"
+    } else if !p.notice.is_empty() {
+        let row = if show_query { s.grid.rows - 1 } else { 0 }
+        let text = if s.layout.height == 0 && selected(p) is .Some(workspace) {
+            "${leaf(workspace)}  ·  ${p.notice}"
         } else { p.notice.clone() }
         let _ = terminal.put_str_fit(mut s.grid, 0, row, width, text, ink(GOLD), .Right)
     }
     let y: u64 = if inset > 0 { 1 } else { 0 }
     let cursor = inset
-    let show_query = s.layout.notice_row != .Some(0)
     if show_query && p.query.is_empty() {
         let _ = terminal.put_str_fit(mut s.grid, inset, y, width, "Type to filter", ink(MUTED), .Right)
     } else if show_query {
