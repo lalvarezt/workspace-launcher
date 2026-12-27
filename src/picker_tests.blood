@@ -1,7 +1,15 @@
 namespace launcher
 
-priv fn window(rows: u16) -> std.sys.Winsize {
-    std.sys.Winsize { rows, cols: 80, x_pixels: 0, y_pixels: 0 }
+priv fn test_layout(p: Picker, rows: u16) -> Layout {
+    layout(p, std.sys.Winsize { rows, cols: 80, x_pixels: 0, y_pixels: 0 })
+}
+
+priv fn screen_text(s: Screen) -> str {
+    let text = ""
+    for y in 0..s.grid.rows {
+        for x in 0..s.grid.cols { text.push(terminal.cell_text(s.grid, x, y)) }
+    }
+    text
 }
 
 priv fn keys(mut p: Picker, mut s: Screen, text: str) -> Option<str> needs { ScanServices } {
@@ -17,7 +25,7 @@ test "a paste, Down and Enter in one read select the second match" {
         std.sys.Fs.make_dir_all("/src/café1")?
         std.sys.Fs.make_dir_all("/src/café2")?
         let p = new_picker(Options { roots: ["/src"] })?
-        let s = new_screen(p, window(24))
+        let s = Screen { layout: test_layout(p, 24) }
         assert keys(mut p, mut s, "\u{1b}[200~café\u{1b}[201~\u{1b}[B\r") == .Some("/src/café2")
     }
 }
@@ -30,7 +38,7 @@ test "Ctrl-R skips empty roots and F5 follows the selected root across glob chan
         std.sys.Fs.make_dir_all("/projects/zoo/app")?
         let p = new_picker(Options { roots: ["/projects/*"] })?
 
-        let s = new_screen(p, window(24))
+        let s = Screen { layout: test_layout(p, 24) }
         assert keys(mut p, mut s, "app\u{12}").is_none()
         std.sys.Fs.make_dir_all("/projects/earlier/app")?
         // Down must stay on the only match in the refreshed root.
@@ -43,7 +51,7 @@ test "Enter rechecks the selection and offers the remaining folders if it disapp
         std.sys.Fs.make_dir_all("/work/app")?
         std.sys.Fs.make_dir_all("/src/app")?
         let p = new_picker(Options { roots: ["/work", "/src"], query: "app" })?
-        let s = new_screen(p, window(24))
+        let s = Screen { layout: test_layout(p, 24) }
         assert keys(mut p, mut s, "\u{12}").is_none()
         std.sys.Fs.remove_tree("/work/app")?
 
@@ -56,12 +64,11 @@ test "page navigation uses the visible height across scans and resizes" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/src/a")?
         let p = new_picker(Options { roots: ["/src"] })?
-        let s = new_screen(p, window(24))
+        let s = Screen { layout: test_layout(p, 24) }
         for i in 0..9 { std.sys.Fs.make_dir_all("/src/b$i")? }
         assert keys(mut p, mut s, "\u{1b}[15~\u{1b}[6~").is_none()
         assert p.table.selected == 6
-        s.size = window(6)
-        resize(mut s, p)
+        s.layout = test_layout(p, 6)
         assert keys(mut p, mut s, "\u{1b}[5~").is_none()
         assert p.table.selected == 3
     }
@@ -72,19 +79,23 @@ test "refresh feedback stays visible with the last good selection across layouts
         provide { std.sys.MemFs, std.sys.Env.Test } {
             std.sys.Fs.make_dir_all("/src/app")?
             let p = new_picker(Options { roots: ["/src"] })?
-            let s = new_screen(p, window(24))
+            let s = Screen { layout: test_layout(p, 24) }
             std.sys.Fs.remove_tree("/src")?
             assert keys(mut p, mut s, "\u{1b}[15~").is_none()
             assert !p.notice.is_empty()
-            for size in [window(24), window(10), window(1)] {
-                s.size = size
-                resize(mut s, p)
+            let heights: [u16; 5] = [24, 10, 3, 2, 1]
+            for rows in heights {
+                s.layout = test_layout(p, rows)
                 frame(mut s, mut p)
-                let last = ""
-                for x in 0..s.grid.cols { last.push(terminal.cell_text(s.grid, x, s.grid.rows - 1)) }
-                assert last.contains(p.notice)
-                assert selected(p) == "/src/app"
+                let text = screen_text(s)
+                assert text.contains(p.notice)
+                assert text.contains("app")
+                assert text.contains("Type to filter") == (rows >= 3)
+                assert selected(p) is .Some(app) && app.path == "/src/app"
             }
+            assert keys(mut p, mut s, "a").is_none()
+            frame(mut s, mut p)
+            assert screen_text(s).trim() == "a"
         }
     }
 }

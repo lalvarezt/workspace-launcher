@@ -38,8 +38,10 @@ marks the current directory.
 | Esc | Cancel and restore the command line |
 
 F5 returns to **All roots** if the active root becomes empty or drops out
-of a glob. If the scan fails, the picker keeps the previous results and
-shows an error in the footer or, on compact screens, in the last row.
+of a glob. If the scan fails, the picker keeps the previous results.
+If the selected folder disappears, Enter refreshes the list. The picker
+shows the notice alongside the new selection. On terminals with only one
+or two lines, the notice temporarily replaces the search prompt.
 
 ## Choose folders
 

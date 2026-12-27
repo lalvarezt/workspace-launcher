@@ -38,10 +38,10 @@ priv fn next_root(mut p: Picker) {
     show_root(mut p)
 }
 
-priv fn selected(p: Picker) -> str {
+priv fn selected(p: Picker) -> Option<view Workspace> from { p } {
     let indices = hits(p)
-    if indices.is_empty() { return "" }
-    p.catalog.rows[indices[p.table.selected]].path.clone()
+    if indices.is_empty() { return .None }
+    p.catalog.rows.get_view(indices[p.table.selected])
 }
 
 priv fn new_picker(move opts: Options) -> Picker needs { ScanServices } fails { cli.Usage, std.sys.IoError } {
@@ -55,7 +55,7 @@ priv fn reload(mut p: Picker) needs { ScanServices }
     fails { cli.Usage, std.sys.IoError } {
     // A failed refresh must leave the old table and its indices usable.
     let catalog = scan(p.opts)?
-    let keep = selected(p)
+    let keep = selected(p).map { move row => row.path.clone() }
     // A glob can give the same root a different index after a refresh.
     if p.active_root is .Some(i) {
         let path = p.catalog.roots[i].path
@@ -65,7 +65,7 @@ priv fn reload(mut p: Picker) needs { ScanServices }
     }
     p.catalog = move catalog
     filter(mut p)
-    if !keep.is_empty() && hits(p).find_index({ i => p.catalog.rows[i].path == keep }) is .Some(i) {
+    if keep is .Some(path) && hits(p).find_index({ i => p.catalog.rows[i].path == path }) is .Some(i) {
         p.table.selected = i
     }
 }
@@ -84,9 +84,8 @@ priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { Sca
             .Accept | .Refresh => {
                 if action is .Accept {
                     // The folder may have disappeared while the picker was open.
-                    let path = selected(p)
-                    if path.is_empty() { continue }
-                    if directory(path).is_some() { return .Some(move path) }
+                    let .Some(row) = selected(p) else { continue }
+                    if directory(row.path).is_some() { return .Some(row.path.clone()) }
                     p.notice = "That folder is no longer available"
                 }
                 reload(mut p) catch {
@@ -96,7 +95,7 @@ priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { Sca
                     },
                 }
                 // A page key in the same read needs the new result height.
-                resize(mut s, p)
+                s.layout = layout(p, s.layout.size)
             },
             .Move(n) => { let _ = p.table.move_by(n, hits(p).len(), s.layout.height) },
             .NextRoot => next_root(mut p),
