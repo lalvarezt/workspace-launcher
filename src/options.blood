@@ -10,7 +10,7 @@ priv enum Mode {
 
 @derive(cli.Command)
 @cli.Command(
-    name: "workspace-launcher", version: "v2.5.0",
+    name: "workspace-launcher", version: "v3.0.0",
     about: "Switch to a direct child of a workspace root.",
     after_help: "Type to filter. Ctrl-R switches roots. F5 rescans folders. Enter opens the selection. Escape cancels."
 )
