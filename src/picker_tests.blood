@@ -4,6 +4,12 @@ priv fn window(rows: u16) -> std.sys.Winsize {
     std.sys.Winsize { rows, cols: 80, x_pixels: 0, y_pixels: 0 }
 }
 
+priv fn line(s: Screen, y: u64) -> str {
+    let text = ""
+    for x in 0..s.grid.cols { text.push(terminal.cell_text(s.grid, x, y)) }
+    text
+}
+
 priv fn keys(mut p: Picker, mut s: Screen, text: str) -> Option<str> needs { ScanServices } {
     s.bytes.push_str(text)
     let result = input(mut p, mut s, 0)
@@ -60,8 +66,7 @@ test "page navigation uses the visible height across scans and resizes" {
         for i in 0..9 { std.sys.Fs.make_dir_all("/src/b$i")? }
         assert keys(mut p, mut s, "\u{1b}[15~\u{1b}[6~").is_none()
         assert p.table.selected == 6
-        s.size = window(6)
-        resize(mut s, p)
+        resize(mut s, p, window(6))
         assert keys(mut p, mut s, "\u{1b}[5~").is_none()
         assert p.table.selected == 3
     }
@@ -76,15 +81,18 @@ test "refresh feedback stays visible with the last good selection across layouts
             std.sys.Fs.remove_tree("/src")?
             assert keys(mut p, mut s, "\u{1b}[15~").is_none()
             assert !p.notice.is_empty()
-            for size in [window(24), window(10), window(1)] {
-                s.size = size
-                resize(mut s, p)
+            for size in [window(24), window(10), window(3), window(2), window(1)] {
+                resize(mut s, p, size)
                 frame(mut s, mut p)
-                let last = ""
-                for x in 0..s.grid.cols { last.push(terminal.cell_text(s.grid, x, s.grid.rows - 1)) }
-                assert last.contains(p.notice)
+                let notice_row = if size.rows <= 2 { 0 } else { s.grid.rows - 1 }
+                let rows = [line(s, y) for y in 0..s.grid.rows]
+                assert rows[notice_row].contains(p.notice)
+                assert rows.any { row => row.contains("app") }
                 assert selected(p) == "/src/app"
             }
+            assert keys(mut p, mut s, "a").is_none()
+            frame(mut s, mut p)
+            assert line(s, 0).trim() == "a"
         }
     }
 }

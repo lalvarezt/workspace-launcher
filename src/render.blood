@@ -33,11 +33,6 @@ priv fn ink(index: u8) -> terminal.Style { terminal.style_fg(terminal.palette(in
 
 priv fn draw_rows(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } {
     let l = s.layout
-    if l.inset == 0 && !p.notice.is_empty() {
-        // Compact screens have no footer. Borrow the last row until the next action.
-        let _ = terminal.put_str_fit(mut s.grid, 0, l.height, s.grid.cols, p.notice, ink(GOLD), .Right)
-        l.height = l.height.saturating_sub(1)
-    }
     if l.height == 0 { return }
     let first = if l.inset > 0 { SEARCH_HEIGHT + 1 } else { 1 }
     let right = s.grid.cols - l.inset
@@ -160,11 +155,16 @@ priv fn frame(mut s: Screen, mut p: Picker) needs { std.sys.Fs, std.sys.Clock } 
             let _ = terminal.put_str(mut s.grid, x, top, " $label ", ink(accent))
         }
         footer(mut s, p)
+    } else if s.layout.notice_row is .Some(row) {
+        let text = if s.layout.height == 0 && !hits(p).is_empty() {
+            let folder = leaf(p.catalog.rows[hits(p)[p.table.selected]])
+            "$folder  ·  ${p.notice}"
+        } else { p.notice.clone() }
+        let _ = terminal.put_str_fit(mut s.grid, 0, row, width, text, ink(GOLD), .Right)
     }
     let y: u64 = if inset > 0 { 1 } else { 0 }
     let cursor = inset
-    // On a one-line terminal the notice temporarily occupies the prompt.
-    let show_query = s.layout.height > 0 || p.notice.is_empty()
+    let show_query = s.layout.notice_row != .Some(0)
     if show_query && p.query.is_empty() {
         let _ = terminal.put_str_fit(mut s.grid, inset, y, width, "Type to filter", ink(MUTED), .Right)
     } else if show_query {

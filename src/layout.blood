@@ -9,36 +9,42 @@ priv const LANGUAGE_WIDTH: u64 = 10  // "● Python" plus spacing
 @derive(Copy)
 priv struct Layout {
     priv height: u64 = 1, priv inset: u64 = 0
+    priv notice_row: Option<u64> = .None
     priv name: u64 = 0, priv root: u64 = 0, priv git: u64 = 0
     priv language: u64 = 0
 }
 
 priv fn new_screen(p: Picker, size: std.sys.Winsize) -> Screen {
     let s = Screen { size }
-    resize(mut s, p)
+    resize(mut s, p, size)
     s
 }
 
-// Compute the columns on resize or rescan. Filtering never shifts the table.
-priv fn resize(mut s: Screen, p: Picker) {
-    let size = s.size
+// Filtering never shifts columns. Size them against the whole catalog.
+priv fn resize(mut s: Screen, p: Picker, size: std.sys.Winsize) {
+    s.size = size
     // A PTY can report zero before its first resize. Bound the grid on very wide screens.
     let cols: u64 = if size.cols == 0 { 80 } else { std.num.min(size.cols.to_u64(), 512) }
     let lines: u64 = if size.rows == 0 { 24 } else { size.rows.to_u64() }
     // Aim for half the screen or 12 lines, leaving two for the shell if possible.
     // Cap results at 20 so taller windows keep the shell history in view.
-    let available = if lines <= 3 { std.num.min(2, lines) }
+    let available = if lines <= 4 { std.num.min(lines, if p.notice.is_empty() { 2 } else { 3 }) }
     else { std.num.min(lines - 2, std.num.max(12, lines / 2)) }
     // Drop the boxes on narrow screens or when fewer than four results would fit.
     let panel_rows = SEARCH_HEIGHT + 2 + 1  // Folder borders and footer.
     let boxed = cols >= 30 && available >= panel_rows + 4
-    let overhead = if boxed { panel_rows } else { 1 }
+    // Keep a result beside the notice. With fewer than three lines the
+    // notice temporarily takes the prompt's place.
+    let notice = !boxed && !p.notice.is_empty()
+    let extra_row = notice && available >= 3
+    let overhead = if boxed { panel_rows } else if extra_row { 2 } else { 1 }
     let height = std.num.min(available.saturating_sub(overhead), std.num.clamp(p.catalog.rows.len(), 1, 20))
     terminal.resize(mut s.grid, cols, height + overhead)
     terminal.inline_area(mut s.encoder, s.grid.rows)
     // Boxed rows use a border and a gap on each side. The selection bar
     // fills the left gap. Compact rows reserve just the bar.
     let l = Layout { height, inset: if boxed { 2 } else { 0 } }
+    if notice { l.notice_row = .Some(if extra_row { height + 1 } else { 0 }) }
     let room = if boxed { cols - 2 * l.inset } else { std.num.max(1, cols - 1) }
     // Below 13 cells even a four-cell root label crowds out the folder name.
     if p.catalog.roots.len() > 1 && room >= 13 {

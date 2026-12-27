@@ -71,13 +71,17 @@ priv fn reload(mut p: Picker) needs { ScanServices }
 }
 
 priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { ScanServices } {
+    let size = s.size
     loop {
         // Rank a batch of edits once, before a following move or Enter uses the table.
         let before = p.query.rev()
         let action = next_action(mut s, mut p.query, now)
         let edited = p.query.rev() != before
         if edited { filter(mut p) }
-        if edited || !(action is .Done) { p.notice = "" }
+        if !p.notice.is_empty() && (edited || !(action is .Done)) {
+            p.notice = ""
+            if s.layout.notice_row.is_some() { resize(mut s, p, size) }
+        }
         match action {
             .Done => return .None,
             .Cancel => return .Some(""),
@@ -90,13 +94,10 @@ priv fn input(mut p: Picker, mut s: Screen, now: u64) -> Option<str> needs { Sca
                     p.notice = "That folder is no longer available"
                 }
                 reload(mut p) catch {
-                    cli.Usage { .. } | std.sys.IoError { .. } => {
-                        p.notice = "Could not refresh the workspace roots"
-                        continue
-                    },
+                    cli.Usage { .. } | std.sys.IoError { .. } => p.notice = "Could not refresh the workspace roots",
                 }
                 // A page key in the same read needs the new result height.
-                resize(mut s, p)
+                resize(mut s, p, size)
             },
             .Move(n) => { let _ = p.table.move_by(n, hits(p).len(), s.layout.height) },
             .NextRoot => next_root(mut p),

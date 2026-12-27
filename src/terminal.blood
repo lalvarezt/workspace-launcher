@@ -86,8 +86,7 @@ priv fn pick(move opts: Options) -> str
         let redraw = !s.bytes.is_empty() || s.stream.deadline != 0
         let current = std.sys.Tty.winsize(tty)?
         if s.size != current {
-            s.size = current
-            resize(mut s, p)
+            resize(mut s, p, current)
         } else if s.encoder.inline && !redraw { continue }
         if redraw {
             if input(mut p, mut s, received) is .Some(path) { return path }
