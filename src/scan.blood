@@ -2,10 +2,14 @@ namespace launcher
 
 priv bundle ScanServices = { std.tasks.Tasks, std.sys.Env, std.sys.Fs }
 
-// Thread startup costs more than a short scan. Above the cutoff, let the
-// task pool divide the work across the available CPUs.
-priv fn scan_map<T, U>(items: Vec<T>, f: T -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
-    if items.len() <= 256 { items.map(f) } else { std.tasks.par_map(items, f) }
+// Listing a root costs more than reading a HEAD, and a plain stat is
+// cheaper still. Keep small batches inline to avoid starting the pool.
+priv const INLINE_ROOTS: u64 = 128
+priv const INLINE_GIT: u64 = 256
+priv const INLINE_PATHS: u64 = 512
+
+priv fn scan_map<T, U>(items: Vec<T>, limit: u64, f: T -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
+    if items.len() <= limit { items.map(f) } else { std.tasks.par_map(items, f) }
 }
 
 priv struct Catalog {
@@ -55,10 +59,10 @@ priv fn scan(opts: Options) -> Catalog
     let cwd: Option<std.sys.FileId> = if interactive { std.sys.Fs.stat(".")?.file_id() } else { .None }
     let git = searchable && opts.git
     // A worktree glob can have many small roots, or one root can have many folders.
-    let batches = scan_map([i for i in 0..roots.len()]) { root =>
+    let batches = scan_map([i for i in 0..roots.len()], INLINE_ROOTS) { root =>
         try {
             let entries = children(roots[root].path)?
-            scan_map(entries) { entry =>
+            scan_map(entries, if git { INLINE_GIT } else { INLINE_PATHS }) { entry =>
                 let path = std.path.join(roots[root].path, entry.name)
                 let .Some(info) = directory(path, entry.kind == .Dir) else { return Option.None }
                 let current = cwd.is_some() && info.file_id() == cwd
@@ -84,7 +88,7 @@ priv fn scan(opts: Options) -> Catalog
     }
     // Build search text after sorting so matcher indices address the same rows.
     let lines: Vec<str> = if searchable {
-        scan_map(rows) { row =>
+        scan_map(rows, INLINE_PATHS) { row =>
             let root = roots[row.root].label
             if row.head.label.is_empty() { "${leaf(row)} $root" } else { "${leaf(row)} ${row.head.label} $root" }
         }

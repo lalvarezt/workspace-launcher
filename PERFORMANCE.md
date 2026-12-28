@@ -14,8 +14,10 @@ needs language badges or a terminal.
 
 A single directory can hold many checkouts. A worktree glob can instead
 produce many directories with one checkout each. The scan distributes work
-at both levels and runs small batches on the calling thread. Sorting by
-modification time and then path keeps worker timing out of the results.
+at both levels and runs small batches on the calling thread. Listing roots
+justifies starting workers sooner than reading Git metadata. Plain path
+checks and search text preparation stay inline for larger batches. Sorting
+by modification time and then path keeps worker timing out of the results.
 
 For patterns such as `projects/*/worktrees`, each wildcard match already
 has a resolved path. The launcher checks the next component directly.
