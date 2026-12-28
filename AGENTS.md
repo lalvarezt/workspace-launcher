@@ -1,7 +1,7 @@
 # workspace-launcher
 
 Use the compiler pinned in `package.blood`. Read its bundled Blood skill
-at `~/.blood/toolchains/v0.0.25/share/skill/SKILL.md`. Run `blood guide std`
+at `~/.blood/toolchains/v0.0.26/share/skill/SKILL.md`. Run `blood guide std`
 for standard library signatures.
 
 Keep the picker on the controlling terminal so command substitution
