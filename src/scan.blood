@@ -33,7 +33,12 @@ priv fn children(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails 
     entries
 }
 
-priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+priv fn directory(path: str, listed_dir: bool = false) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    // Avoid copying every path into an OsPath. Follow links even if a
+    // directory was replaced by one since the listing.
+    if listed_dir && (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .Dir {
+        return .Some(info)
+    }
     let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
     if info.kind == .Dir { .Some(info) } else { .None }
 }
@@ -43,7 +48,7 @@ priv fn scan(opts: Options) -> Catalog
     // Only an unfiltered list can skip search preparation. An empty picker
     // query can become a branch search on the next keystroke.
     let interactive = opts.mode.is_none()
-    let searchable = interactive || !opts.query.trim().is_empty()
+    let searchable = interactive || !opts.query.trim_view().is_empty()
     let roots = root_paths(opts.roots)?
     if searchable { label_roots(mut roots) }
     let rows: Vec<Workspace> = []
@@ -55,7 +60,7 @@ priv fn scan(opts: Options) -> Catalog
             let entries = children(roots[root].path)?
             scan_map(entries) { entry =>
                 let path = std.path.join(roots[root].path, entry.name)
-                let .Some(info) = directory(path) else { return Option.None }
+                let .Some(info) = directory(path, entry.kind == .Dir) else { return Option.None }
                 let current = cwd.is_some() && info.file_id() == cwd
                 let head = if git { read_head(path) ?? Head {} } else { Head {} }
                 .Some(Workspace { path, root, current, modified: info.modified, head })
@@ -89,7 +94,7 @@ priv fn scan(opts: Options) -> Catalog
 
 priv fn search(c: Catalog, query: str) -> Vec<u64> {
     // An empty query preserves recency order instead of ranking by length.
-    if query.trim().is_empty() { return [i for i in 0..c.rows.len()] }
+    if query.trim_view().is_empty() { return [i for i in 0..c.rows.len()] }
     let matcher = fuzzy.Matcher.new(.Insensitive)
     [hit.index for hit in matcher.rank_lines(query, c.lines, 0, .Fuzzy)]
 }
