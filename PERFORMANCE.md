@@ -17,6 +17,11 @@ produce many directories with one checkout each. The scan distributes work
 at both levels and runs small batches on the calling thread. Sorting by
 modification time and then path keeps worker timing out of the results.
 
+For patterns such as `projects/*/worktrees`, each wildcard match already
+has a resolved path. The launcher checks the next component directly.
+An ordinary directory keeps the resolved prefix. A symlink or `..` can
+change that prefix, so the launcher resolves the path again when needed.
+
 Typing changes the ranking. Switching roots only narrows that ranking, so
 Ctrl-R can reuse it. F5 replaces the snapshot only after a successful scan.
 The picker checks the selected directory again on Enter because it may have

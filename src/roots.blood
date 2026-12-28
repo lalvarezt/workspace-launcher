@@ -24,39 +24,48 @@ priv fn label_roots(mut roots: [Root]) {
 priv fn wildcard(s: str) -> bool { s.contains("*") || s.contains("?") || s.contains("[") }
 
 priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dirs: Vec<str> = [base.clone()]
-    let unresolved = false
+    // Wildcard matches are already resolved. Keep that information for
+    // each path so */worktrees and */* needn't walk the same parents again.
+    let dirs: Vec<(str, bool)> = [(base.clone(), false)]
     for part in pattern.split("/") {
         if part.is_empty() || part == "." { continue }
-        // Join literal components without listing their parents. The next
-        // wildcard checks them together, or we resolve the final suffix below.
-        unresolved = !wildcard(part) && !part.contains("\\")
-        if unresolved {
-            for dir in mut dirs { dir = std.path.join(dir, part) }
-            continue
-        }
-        let next: Vec<str> = []
-        for dir in dirs {
+        let literal = !wildcard(part) && !part.contains("\\")
+        let next: Vec<(str, bool)> = []
+        for (dir, resolved) in move dirs {
+            if literal {
+                let path = std.path.join(dir, part)
+                // Defer links, ".." and uncertain paths to the next listing
+                // or final directory check, just like the initial prefix.
+                let known = if resolved && part != ".." {
+                    match try std.sys.Fs.stat(path) {
+                        .Ok(info) => match info.kind { .Dir => true, .Symlink => false, _ => continue },
+                        .Err(err) if err.kind is .NotFound | .NotDir => continue,
+                        .Err(_) => false,
+                    }
+                } else { false }
+                next.push((move path, known))
+                continue
+            }
             let entries = children(dir) catch {
                 std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => continue,
                 err => fail err,
             }
-            // Resolve the shared prefix once. Only links can change it.
-            let parent = std.sys.Fs.resolve(dir)?
+            let parent = if resolved { move dir } else { std.sys.Fs.resolve(dir)? }
             for entry in entries {
                 if !walk.glob_at(part, 0, entry.name, 0, .Sensitive) { continue }
                 let child = std.path.join(parent, entry.name)
-                if entry.kind == .Dir { next.push(move child) }
-                else if directory(child).is_some() { next.push(std.sys.Fs.resolve(child)?) }
+                if entry.kind == .Dir { next.push((move child, true)) }
+                else if directory(child).is_some() { next.push((std.sys.Fs.resolve(child)?, true)) }
             }
         }
         dirs = move next
     }
-    if unresolved {
-        dirs.retain { dir => directory(dir).is_some() }
-        for dir in mut dirs { dir = std.sys.Fs.resolve(dir)? }
+    let paths = Vec.with_capacity<str>(dirs.len())
+    for (dir, resolved) in move dirs {
+        if resolved { paths.push(move dir) }
+        else if directory(dir).is_some() { paths.push(std.sys.Fs.resolve(dir)?) }
     }
-    dirs
+    paths
 }
 
 priv fn root_paths(paths: [str]) -> Vec<Root> needs { std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
