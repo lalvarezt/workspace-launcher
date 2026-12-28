@@ -55,7 +55,6 @@ priv fn scan(opts: Options) -> Catalog
     let searchable = interactive || !opts.query.trim_view().is_empty()
     let roots = root_paths(opts.roots)?
     if searchable { label_roots(mut roots) }
-    let rows: Vec<Workspace> = []
     let cwd: Option<std.sys.FileId> = if interactive { std.sys.Fs.stat(".")?.file_id() } else { .None }
     let git = searchable && opts.git
     // A worktree glob can have many small roots, or one root can have many folders.
@@ -71,11 +70,12 @@ priv fn scan(opts: Options) -> Catalog
             }
         }
     }
-    // Report failed roots in argument order. Individual children can disappear
+    // Reserve once across all roots. Individual children can disappear
     // between listing and stat, so only count folders that survived both.
+    let capacity = batches.fold(0) { n, batch => if batch is .Ok(group) { n + group.len() } else { n } }
+    let rows = Vec.with_capacity<Workspace>(capacity)
     for batch in move batches {
-        let group = batch?
-        rows.reserve(group.len())
+        let group = batch?  // Report failed roots in argument order.
         for item in move group {
             let .Some(row) = move item else { continue }
             roots[row.root].count += 1

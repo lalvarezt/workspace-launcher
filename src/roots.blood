@@ -88,25 +88,29 @@ priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { ScanServices
 
 priv fn root_paths(paths: [str]) -> Vec<Root> needs { ScanServices } fails { cli.Usage, std.sys.IoError } {
     let home = std.sys.home_dir() ?? ""
-    // An ordered set keeps Ctrl-R in argument order when roots overlap or alias each other.
-    let dirs = Set.new<str>()
+    // Keep the first occurrence of overlapping roots for Ctrl-R. Map lets
+    // us move the keys out in insertion order without cloning every path.
+    let dirs = Map.new<str, ()>()
     for path in paths {
         let from_home = path == "~" || path.starts_with("~/")
         if from_home && home.is_empty() {
             fail cli.refuse("error: HOME is unset. Pass an absolute root directory.")
         }
         // HOME is literal, even if it contains glob metacharacters.
-        let tail = if from_home { path[1..].clone() } else { path.clone() }
+        let tail: view str = if from_home { path[1..] } else { path }
         let literal = if from_home { "$home$tail" } else { path.clone() }
         let candidates: Vec<str> = if wildcard(tail) && directory(literal).is_none() {
             let base = if from_home { home } else if path.starts_with("/") { "/" } else { "." }
             expand_pattern(base, tail)?
         } else { [std.sys.Fs.resolve(literal)?] }
+        dirs.reserve(candidates.len())
         for root in move candidates {
             if terminal.has_term_hazard(root) { fail cli.refuse("error: a root path contains control characters") }
-            let _ = dirs.insert(move root)
+            dirs.insert(move root, ())
         }
     }
     if dirs.is_empty() { fail cli.refuse("error: no directories matched the configured roots") }
-    [Root { path: dir.clone() } for dir in dirs.items_view()]
+    let roots = Vec.with_capacity<Root>(dirs.len())
+    for (path, _) in move dirs.into_entries() { roots.push(Root { path }) }
+    roots
 }
