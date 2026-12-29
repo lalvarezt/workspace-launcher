@@ -23,63 +23,94 @@ priv fn label_roots(mut roots: [Root]) {
 
 priv fn wildcard(s: str) -> bool { s.contains("*") || s.contains("?") || s.contains("[") }
 
-priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dirs: Vec<str> = [base.clone()]
-    let unresolved = false
+// Wildcard matches have resolved paths. Track this per directory so
+// */worktrees and */* don't walk the same parents for every match.
+priv struct GlobDir { priv path: str, priv resolved: bool = false }
+
+priv fn matching_dirs(dir: GlobDir, part: str) -> Vec<GlobDir>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = children(dir.path) catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => return [],
+        err => fail err,
+    }
+    let prefix = if dir.resolved { "" } else { std.sys.Fs.resolve(dir.path)? }
+    let parent: view str = if dir.resolved { dir.path } else { prefix }
+    let matches: Vec<GlobDir> = []
+    for entry in entries {
+        if !walk.glob_at(part, 0, entry.name, 0, .Sensitive) { continue }
+        let path = std.path.join(parent, entry.name)
+        if entry.kind == .Symlink {
+            if directory(path).is_none() { continue }
+            path = std.sys.Fs.resolve(path)?
+        }
+        matches.push(GlobDir { path, resolved: true })
+    }
+    matches
+}
+
+priv fn literal_dir(dir: GlobDir, part: str) -> Option<GlobDir> needs { std.sys.Fs } {
+    let path = std.path.join(dir.path, part)
+    // Defer links, ".." and uncertain paths to the next listing or final
+    // directory check, just like the initial prefix.
+    let resolved = if dir.resolved && part != ".." {
+        match try std.sys.Fs.stat(path) {
+            .Ok(info) => match info.kind { .Dir => true, .Symlink => false, _ => return .None },
+            .Err(err) if err.kind is .NotFound | .NotDir => return .None,
+            .Err(_) => false,
+        }
+    } else { false }
+    .Some(GlobDir { path, resolved })
+}
+
+priv fn expand_pattern(base: str, pattern: str) -> Vec<str> needs { ScanServices } fails { std.sys.IoError } {
+    let dirs: Vec<GlobDir> = [GlobDir { path: base.clone() }]
     for part in pattern.split("/") {
         if part.is_empty() || part == "." { continue }
-        // Join literal components without listing their parents. The next
-        // wildcard checks them together, or we resolve the final suffix below.
-        unresolved = !wildcard(part) && !part.contains("\\")
-        if unresolved {
-            for dir in mut dirs { dir = std.path.join(dir, part) }
-            continue
-        }
-        let next: Vec<str> = []
-        for dir in dirs {
-            let entries = children(dir) catch {
-                std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => continue,
-                err => fail err,
-            }
-            // Resolve the shared prefix once. Only links can change it.
-            let parent = std.sys.Fs.resolve(dir)?
-            for entry in entries {
-                if !walk.glob_at(part, 0, entry.name, 0, .Sensitive) { continue }
-                let child = std.path.join(parent, entry.name)
-                if entry.kind == .Dir { next.push(move child) }
-                else if directory(child).is_some() { next.push(std.sys.Fs.resolve(child)?) }
+        let next: Vec<GlobDir> = []
+        if wildcard(part) || part.contains("\\") {
+            let batches = scan_map(dirs, INLINE_ROOTS) { dir => try matching_dirs(dir, part) }
+            for batch in move batches { next.append_move(batch?) }
+        } else {
+            let candidates = scan_map(dirs, INLINE_PATHS) { dir => literal_dir(dir, part) }
+            for candidate in move candidates {
+                if move candidate is .Some(dir) { next.push(move dir) }
             }
         }
         dirs = move next
     }
-    if unresolved {
-        dirs.retain { dir => directory(dir).is_some() }
-        for dir in mut dirs { dir = std.sys.Fs.resolve(dir)? }
+    let paths = Vec.with_capacity<str>(dirs.len())
+    for dir in move dirs {
+        if dir.resolved { paths.push(move dir.path) }
+        else if directory(dir.path).is_some() { paths.push(std.sys.Fs.resolve(dir.path)?) }
     }
-    dirs
+    paths
 }
 
-priv fn root_paths(paths: [str]) -> Vec<Root> needs { std.sys.Fs, std.sys.Env } fails { cli.Usage, std.sys.IoError } {
+priv fn root_paths(paths: [str]) -> Vec<Root> needs { ScanServices } fails { cli.Usage, std.sys.IoError } {
     let home = std.sys.home_dir() ?? ""
-    // An ordered set keeps Ctrl-R in argument order when roots overlap or alias each other.
-    let dirs = Set.new<str>()
+    // Keep the first occurrence of overlapping roots for Ctrl-R. Map lets
+    // us move the keys out in insertion order without cloning every path.
+    let dirs = Map.new<str, ()>()
     for path in paths {
         let from_home = path == "~" || path.starts_with("~/")
         if from_home && home.is_empty() {
             fail cli.refuse("error: HOME is unset. Pass an absolute root directory.")
         }
         // HOME is literal, even if it contains glob metacharacters.
-        let tail = if from_home { path[1..].clone() } else { path.clone() }
+        let tail: view str = if from_home { path[1..] } else { path }
         let literal = if from_home { "$home$tail" } else { path.clone() }
         let candidates: Vec<str> = if wildcard(tail) && directory(literal).is_none() {
             let base = if from_home { home } else if path.starts_with("/") { "/" } else { "." }
             expand_pattern(base, tail)?
         } else { [std.sys.Fs.resolve(literal)?] }
+        dirs.reserve(candidates.len())
         for root in move candidates {
             if terminal.has_term_hazard(root) { fail cli.refuse("error: a root path contains control characters") }
-            let _ = dirs.insert(move root)
+            dirs.insert(move root, ())
         }
     }
     if dirs.is_empty() { fail cli.refuse("error: no directories matched the configured roots") }
-    [Root { path: dir.clone() } for dir in dirs.items_view()]
+    let roots = Vec.with_capacity<Root>(dirs.len())
+    for (path, _) in move dirs.into_entries() { roots.push(Root { path }) }
+    roots
 }

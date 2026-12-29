@@ -2,10 +2,14 @@ namespace launcher
 
 priv bundle ScanServices = { std.tasks.Tasks, std.sys.Env, std.sys.Fs }
 
-// Thread startup costs more than a short scan. Above the cutoff, let the
-// task pool divide the work across the available CPUs.
-priv fn scan_map<T, U>(items: Vec<T>, f: T -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
-    if items.len() <= 256 { items.map(f) } else { std.tasks.par_map(items, f) }
+// Listing a root costs more than reading a HEAD, and a plain stat is
+// cheaper still. Keep small batches inline to avoid starting the pool.
+priv const INLINE_ROOTS: u64 = 128
+priv const INLINE_GIT: u64 = 256
+priv const INLINE_PATHS: u64 = 512
+
+priv fn scan_map<T, U>(items: Vec<T>, limit: u64, f: T -> U from {}) -> Vec<U> needs { std.tasks.Tasks } {
+    if items.len() <= limit { items.map(f) } else { std.tasks.par_map(items, f) }
 }
 
 priv struct Catalog {
@@ -33,7 +37,12 @@ priv fn children(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails 
     entries
 }
 
-priv fn directory(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+priv fn directory(path: str, listed_dir: bool = false) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    // Avoid copying every path into an OsPath. Follow links even if a
+    // directory was replaced by one since the listing.
+    if listed_dir && (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .Dir {
+        return .Some(info)
+    }
     let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
     if info.kind == .Dir { .Some(info) } else { .None }
 }
@@ -43,30 +52,31 @@ priv fn scan(opts: Options) -> Catalog
     // Only an unfiltered list can skip search preparation. An empty picker
     // query can become a branch search on the next keystroke.
     let interactive = opts.mode.is_none()
-    let searchable = interactive || !opts.query.trim().is_empty()
+    let searchable = interactive || !opts.query.trim_view().is_empty()
     let roots = root_paths(opts.roots)?
     if searchable { label_roots(mut roots) }
-    let rows: Vec<Workspace> = []
     let cwd: Option<std.sys.FileId> = if interactive { std.sys.Fs.stat(".")?.file_id() } else { .None }
     let git = searchable && opts.git
     // A worktree glob can have many small roots, or one root can have many folders.
-    let batches = scan_map([i for i in 0..roots.len()]) { root =>
+    let indices = Vec.from_fn(roots.len()) { i => i }
+    let batches = scan_map(indices, INLINE_ROOTS) { root =>
         try {
             let entries = children(roots[root].path)?
-            scan_map(entries) { entry =>
+            scan_map(entries, if git { INLINE_GIT } else { INLINE_PATHS }) { entry =>
                 let path = std.path.join(roots[root].path, entry.name)
-                let .Some(info) = directory(path) else { return Option.None }
+                let .Some(info) = directory(path, entry.kind == .Dir) else { return Option.None }
                 let current = cwd.is_some() && info.file_id() == cwd
                 let head = if git { read_head(path) ?? Head {} } else { Head {} }
                 .Some(Workspace { path, root, current, modified: info.modified, head })
             }
         }
     }
-    // Report failed roots in argument order. Individual children can disappear
+    // Reserve once across all roots. Individual children can disappear
     // between listing and stat, so only count folders that survived both.
+    let capacity = batches.fold(0) { n, batch => if batch is .Ok(group) { n + group.len() } else { n } }
+    let rows = Vec.with_capacity<Workspace>(capacity)
     for batch in move batches {
-        let group = batch?
-        rows.reserve(group.len())
+        let group = batch?  // Report failed roots in argument order.
         for item in move group {
             let .Some(row) = move item else { continue }
             roots[row.root].count += 1
@@ -79,7 +89,7 @@ priv fn scan(opts: Options) -> Catalog
     }
     // Build search text after sorting so matcher indices address the same rows.
     let lines: Vec<str> = if searchable {
-        scan_map(rows) { row =>
+        scan_map(rows, INLINE_PATHS) { row =>
             let root = roots[row.root].label
             if row.head.label.is_empty() { "${leaf(row)} $root" } else { "${leaf(row)} ${row.head.label} $root" }
         }
@@ -89,7 +99,7 @@ priv fn scan(opts: Options) -> Catalog
 
 priv fn search(c: Catalog, query: str) -> Vec<u64> {
     // An empty query preserves recency order instead of ranking by length.
-    if query.trim().is_empty() { return [i for i in 0..c.rows.len()] }
+    if query.trim_view().is_empty() { return Vec.from_fn(c.rows.len()) { i => i } }
     let matcher = fuzzy.Matcher.new(.Insensitive)
-    [hit.index for hit in matcher.rank_lines(query, c.lines, 0, .Fuzzy)]
+    matcher.rank_lines(query, c.lines, 0, .Fuzzy).map { hit => hit.index }
 }
