@@ -29,3 +29,24 @@ Typing changes the ranking. Switching roots only narrows that ranking, so
 Ctrl-R can reuse it. F5 replaces the snapshot only after a successful scan.
 The picker checks the selected directory again on Enter because it may have
 disappeared since the scan.
+
+## Comparing release builds
+
+Build both revisions with `just build`. Check that list output matches
+byte for byte, then alternate timed runs on the same host with warm caches.
+Use `hyperfine -N` for `--list` and a query that matches a known branch or
+folder. Compare a flat root, one linked worktree per root under `groups/*`,
+and nested roots reached through `projects/*/worktrees` and `projects/*/*`.
+Include small directories and a few hundred entries as well as large scans.
+
+Measure the picker on a 110 × 36 pseudo-terminal with stdout redirected.
+Reply to the paste and cursor probes with paste off and the cursor at 1,1.
+Time launch to the first complete frame, then send the query in one write
+and time the next frame. Check that Enter prints only the selected path.
+
+Profile allocations separately from wall time. For example, to profile a
+worktree glob, quote the pattern so the launcher expands it.
+
+```sh
+blood profile launcher.main --release --alloc -- --list "$HOME/.t3/worktrees/*"
+```
