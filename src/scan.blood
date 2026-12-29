@@ -58,7 +58,8 @@ priv fn scan(opts: Options) -> Catalog
     let cwd: Option<std.sys.FileId> = if interactive { std.sys.Fs.stat(".")?.file_id() } else { .None }
     let git = searchable && opts.git
     // A worktree glob can have many small roots, or one root can have many folders.
-    let batches = scan_map([i for i in 0..roots.len()], INLINE_ROOTS) { root =>
+    let indices = Vec.from_fn(roots.len()) { i => i }
+    let batches = scan_map(indices, INLINE_ROOTS) { root =>
         try {
             let entries = children(roots[root].path)?
             scan_map(entries, if git { INLINE_GIT } else { INLINE_PATHS }) { entry =>
@@ -98,7 +99,7 @@ priv fn scan(opts: Options) -> Catalog
 
 priv fn search(c: Catalog, query: str) -> Vec<u64> {
     // An empty query preserves recency order instead of ranking by length.
-    if query.trim_view().is_empty() { return [i for i in 0..c.rows.len()] }
+    if query.trim_view().is_empty() { return Vec.from_fn(c.rows.len()) { i => i } }
     let matcher = fuzzy.Matcher.new(.Insensitive)
-    [hit.index for hit in matcher.rank_lines(query, c.lines, 0, .Fuzzy)]
+    matcher.rank_lines(query, c.lines, 0, .Fuzzy).map { hit => hit.index }
 }
