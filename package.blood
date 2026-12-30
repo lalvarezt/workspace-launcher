@@ -2,7 +2,7 @@ Package {
     name: "launcher"
     version: "3.0.0"
     src: "src"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     entry: "launcher.main"
     deps: [
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
@@ -15,6 +15,7 @@ Package {
     grants: [
         Grant {
             via: ["git", "diff"]
+            source: .Blood
             allow_ffi: true
             allow_callbacks: [
                 "blood_diff_abi_version",
