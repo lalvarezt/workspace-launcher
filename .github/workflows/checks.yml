@@ -15,7 +15,7 @@ jobs:
         with:
           persist-credentials: false
       # The setup action reads the compiler version from package.blood.
-      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211
+      - uses: anomalyco/blood/.github/actions/setup-blood@e81cbcb1b714fe58b5f7105029795fb684385674
       - run: blood pkg fetch
       - run: blood test
       - run: blood check

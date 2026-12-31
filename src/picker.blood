@@ -7,7 +7,7 @@ priv struct Picker {
     priv query: tui.TextInputState
     priv ranked: Vec<u64> = []
     priv root_hits: Vec<u64> = []
-    priv table: tui.kit.TableState = tui.kit.TableState.new()
+    priv table: tui.kit.TableState = tui.kit.TableState {}
     priv notice: str = ""
 }
 
@@ -20,7 +20,7 @@ priv fn show_root(mut p: Picker) {
     p.root_hits = if p.active_root is .Some(root) {
         [i for i in p.ranked if p.catalog.rows[i].root == root]
     } else { [] }
-    p.table = tui.kit.TableState.new()
+    p.table = tui.kit.TableState {}
 }
 
 priv fn filter(mut p: Picker) {
